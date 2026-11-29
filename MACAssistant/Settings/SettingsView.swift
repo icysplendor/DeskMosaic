@@ -974,12 +974,13 @@ enum DeskWindowChrome {
         }
     }
 
-    static func wrap(_ content: NSView, in window: NSWindow, title: String) {
+    @discardableResult
+    static func wrap(_ content: NSView, in window: NSWindow, title: String) -> (Bool) -> Void {
         configure(window)
         let bounds = window.contentView?.bounds ?? content.bounds
         let root = NSView(frame: bounds)
         let header = NotebookTitlebar(frame: NSRect(x: 0, y: bounds.height - 38, width: bounds.width, height: 38))
-        header.autoresizingMask = [.width, .minYMargin]
+        header.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(labelWithString: title)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -991,11 +992,25 @@ enum DeskWindowChrome {
             label.trailingAnchor.constraint(lessThanOrEqualTo: header.trailingAnchor, constant: -130)
         ])
         addControls(to: header)
-        content.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - 38)
-        content.autoresizingMask = [.width, .height]
+        content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
         root.addSubview(header)
+        let headerHeight = header.heightAnchor.constraint(equalToConstant: 38)
+        NSLayoutConstraint.activate([
+            headerHeight,
+            header.topAnchor.constraint(equalTo: root.topAnchor),
+            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.topAnchor.constraint(equalTo: header.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ])
         window.contentView = root
+        return { [weak header, weak headerHeight] visible in
+            header?.isHidden = !visible
+            headerHeight?.constant = visible ? 38 : 0
+        }
     }
 
     static func addControls(to header: NSView) {

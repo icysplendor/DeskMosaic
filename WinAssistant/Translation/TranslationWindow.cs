@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Threading;
 using System.Windows.Input;
 using System.Windows.Controls.Primitives;
+using System.Windows.Shell;
 using System.Windows.Documents;
 using System.Text;
 using WinAssistant.Settings;
@@ -24,6 +25,10 @@ internal sealed class TranslationWindow : Window
     private readonly Button fileNotice = new() { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly StackPanel captions = new();
     private readonly ScrollViewer history;
+    private readonly DispatcherTimer chromeTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    private ContextMenu? exportMenu;
+    private long? pointerLeftAt;
+    private long revealUntil;
     private readonly TextBlock status = new() { TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 195, VerticalAlignment = VerticalAlignment.Center };
     private readonly Border statusIndicator = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -117,7 +122,11 @@ internal sealed class TranslationWindow : Window
             Source = new Uri("pack://application:,,,/Translation/TranslationWindowStyles.xaml", UriKind.Absolute)
         });
         var root = new DockPanel { Margin = new Thickness(8, 2, 8, 2) };
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Height = 36, VerticalAlignment = VerticalAlignment.Center };
+        var toolbar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Height = 36, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 5, 0, 4)
+        };
         DockPanel.SetDock(toolbar, Dock.Bottom);
         root.Children.Add(toolbar);
 
@@ -215,7 +224,7 @@ internal sealed class TranslationWindow : Window
         AutomationProperties.SetName(targetLanguage, T("目标语言", "Target language"));
         sourceLanguage.ToolTip = T("源语言", "Source language");
         targetLanguage.ToolTip = T("目标语言", "Target language");
-        var sessionBar = new DockPanel { Height = 36 };
+        var sessionBar = new DockPanel { Height = 36, Margin = new Thickness(0, 4, 0, 5) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var utility = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(utility, Dock.Right);
@@ -297,11 +306,12 @@ internal sealed class TranslationWindow : Window
         empty.Text = T("选择音源和语言，然后开始录写。", "Choose an audio source and languages, then start transcription.");
         empty.Foreground = Muted;
         captionSurface.Children.Add(empty);
-        root.Children.Add(new Border
+        var captionFrame = new Border
         {
             Background = (Brush)Resources["CaptionSurface"], BorderBrush = Line,
             BorderThickness = new Thickness(0, 1, 0, 1), Child = captionSurface
-        });
+        };
+        root.Children.Add(captionFrame);
 
         void StyleToolbarIcon(Button button, string glyph, string label)
         {
@@ -340,7 +350,58 @@ internal sealed class TranslationWindow : Window
             if (session is null && DropFile(args.Data) is { } file) SetAudioFile(file, reselected: true);
             args.Handled = true;
         };
-        Content = DeskWindowChrome.Wrap(this, root, dark);
+        var shell = DeskWindowChrome.Wrap(this, root, dark);
+        var titleBar = shell.Children[0];
+        var chrome = WindowChrome.GetWindowChrome(this);
+        double titleHeight = chrome.CaptionHeight;
+        Content = new Border
+        {
+            Child = shell, Background = Background, BorderThickness = new Thickness(1),
+            BorderBrush = ColorBrush(dark ? "#5C6270" : "#AEB6C3"), CornerRadius = new CornerRadius(8),
+            SnapsToDevicePixels = true
+        };
+
+        void ShowControls(bool visible)
+        {
+            var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (titleBar.Visibility == visibility) return;
+            titleBar.Visibility = toolbar.Visibility = sessionBar.Visibility = visibility;
+            chrome.CaptionHeight = visible ? titleHeight : 0;
+            captionFrame.BorderThickness = visible ? new Thickness(0, 1, 0, 1) : new Thickness(0);
+        }
+
+        bool PickerIsOpen() => audioSource.IsDropDownOpen || sourceLanguage.IsDropDownOpen
+            || targetLanguage.IsDropDownOpen || compute.IsDropDownOpen || originalSize.IsDropDownOpen
+            || translationSize.IsDropDownOpen || exportMenu?.IsOpen == true;
+
+        chromeTimer.Tick += (_, _) =>
+        {
+            if (session is null)
+            {
+                chromeTimer.Stop();
+                pointerLeftAt = null;
+                ShowControls(true);
+                return;
+            }
+            if (WindowState == WindowState.Minimized || !IsVisible || !NativeMethods.GetCursorPos(out var cursor))
+                return;
+            var point = PointFromScreen(new Point(cursor.X, cursor.Y));
+            var now = Environment.TickCount64;
+            if (new Rect(RenderSize).Contains(point) || PickerIsOpen() || Mouse.Captured is not null || now < revealUntil)
+            {
+                pointerLeftAt = null;
+                ShowControls(true);
+                return;
+            }
+            pointerLeftAt ??= now;
+            if (now - pointerLeftAt >= 350) ShowControls(false);
+        };
+        PreviewKeyDown += (_, _) =>
+        {
+            revealUntil = Environment.TickCount64 + 3000;
+            ShowControls(true);
+        };
+        Closed += (_, _) => chromeTimer.Stop();
         SetStatus(T("就绪", "Ready"));
 
     }
@@ -541,6 +602,7 @@ internal sealed class TranslationWindow : Window
     {
         using var current = new CancellationTokenSource();
         session = current;
+        chromeTimer.Start();
         string? file = audioFile;
         fileSession = file is not null;
         bool record = file is null && recordAudio.IsChecked == true;
@@ -1013,6 +1075,8 @@ internal sealed class TranslationWindow : Window
         if (!sourceOnlySession) AddOption(T("原文和译文", "Source and translation"), true, true);
         AddOption(T("仅原文", "Source only"), true, false);
         if (!sourceOnlySession) AddOption(T("仅译文", "Translation only"), false, true);
+        exportMenu = menu;
+        menu.Closed += (_, _) => exportMenu = null;
         menu.IsOpen = true;
 
         void AddOption(string label, bool includeSource, bool includeTranslation)

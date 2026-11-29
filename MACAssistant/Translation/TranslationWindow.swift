@@ -12,7 +12,20 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     @Published private(set) var fileSession = false
     @Published private(set) var fileCompleted = false
     @Published private(set) var captions: [TranslationCaption] = []
-    @Published private(set) var running = false
+    @Published private(set) var running = false {
+        didSet {
+            if running {
+                chromeTimer = Timer.scheduledTimer(timeInterval: 0.08, target: self,
+                                                  selector: #selector(updateControls(_:)), userInfo: nil, repeats: true)
+            } else {
+                chromeTimer?.invalidate()
+                chromeTimer = nil
+                pointerLeftAt = nil
+                setControlsVisible(true)
+            }
+        }
+    }
+    @Published private(set) var controlsVisible = true
     @Published private(set) var listening = false
     @Published private(set) var speechReady = false
     @Published private(set) var recording = false
@@ -26,6 +39,9 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     @Published var targetLanguage = "English"
     @Published var transcribeOnly = false
     private var window: NSWindow?
+    private var showTitleBar: ((Bool) -> Void)?
+    private var chromeTimer: Timer?
+    private var pointerLeftAt: TimeInterval?
     private var job: Task<Void, Never>?
     private var engine: TranslationEngine?
     private var clearedThroughCaption = 0
@@ -49,7 +65,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
             newWindow.delegate = self
             let content = NSHostingView(rootView: TranslationWindowView(controller: self)
                 .environmentObject(SettingsManager.shared))
-            DeskWindowChrome.wrap(content, in: newWindow, title: t("录写/翻译", "Transcribe / Translate"))
+            showTitleBar = DeskWindowChrome.wrap(content, in: newWindow, title: t("录写/翻译", "Transcribe / Translate"))
             newWindow.center()
             window = newWindow
         }
@@ -57,6 +73,26 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func updateControls(_ timer: Timer) {
+        guard let window, window.isVisible, !window.isMiniaturized else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if window.frame.contains(NSEvent.mouseLocation) || NSEvent.pressedMouseButtons != 0
+            || window.inLiveResize || window.attachedSheet != nil || NSApp.modalWindow != nil {
+            pointerLeftAt = nil
+            setControlsVisible(true)
+        } else if let pointerLeftAt {
+            if now - pointerLeftAt >= 0.35 { setControlsVisible(false) }
+        } else {
+            pointerLeftAt = now
+        }
+    }
+
+    private func setControlsVisible(_ visible: Bool) {
+        guard controlsVisible != visible else { return }
+        controlsVisible = visible
+        showTitleBar?(visible)
     }
 
     func stop() {
@@ -375,42 +411,45 @@ private struct TranslationWindowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                dropdown(t("音源", "Audio source"), selection: audioSource, choices: [
-                    (.system, t("电脑声音", "System audio")),
-                    (.microphone, t("麦克风", "Microphone")),
-                    (.both, t("电脑声＋麦克风", "System + mic")),
-                    (.file, t("导入音频", "Import audio"))
-                ], placeholder: t("请选择", "Select"))
-                .disabled(controller.running)
-                sessionOptions
-                sessionButton(sessionButtonTitle,
-                              fill: controller.running ? stopAccent : (dark ? accent : DeskPalette.grayBlue),
-                              ink: controller.running || dark ? .white : DeskPalette.buttonInk,
-                              enabled: !controller.fileCompleted) { controller.toggle() }
-                    .padding(.leading, 4)
-                sessionButton(t("互译", "Two-way"), fill: twoWayFill, ink: .white,
-                              enabled: !controller.running && !controller.fileCompleted && canStartTwoWay) {
-                    controller.toggle(twoWay: true)
+            if controller.controlsVisible {
+                HStack(spacing: 4) {
+                    dropdown(t("音源", "Audio source"), selection: audioSource, choices: [
+                        (.system, t("电脑声音", "System audio")),
+                        (.microphone, t("麦克风", "Microphone")),
+                        (.both, t("电脑声＋麦克风", "System + mic")),
+                        (.file, t("导入音频", "Import audio"))
+                    ], placeholder: t("请选择", "Select"))
+                    .disabled(controller.running)
+                    sessionOptions
+                    sessionButton(sessionButtonTitle,
+                                  fill: controller.running ? stopAccent : (dark ? accent : DeskPalette.grayBlue),
+                                  ink: controller.running || dark ? .white : DeskPalette.buttonInk,
+                                  enabled: !controller.fileCompleted) { controller.toggle() }
+                        .padding(.leading, 4)
+                    sessionButton(t("互译", "Two-way"), fill: twoWayFill, ink: .white,
+                                  enabled: !controller.running && !controller.fileCompleted && canStartTwoWay) {
+                        controller.toggle(twoWay: true)
+                    }
+                    .help(twoWayHelp)
+                    fileControl
+                    sessionStatus
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    exportMenu
+                    Button { controller.openSettings() } label: {
+                        Label(t("设置", "Settings"), systemImage: "gearshape")
+                    }
+                    .help(t("录写与翻译设置", "Transcription and translation settings"))
+                    Button { confirmingClear = true } label: {
+                        Label(t("清屏", "Clear"), systemImage: "trash")
+                    }
+                    .help(t("清空当前字幕", "Clear current captions"))
+                    .disabled(controller.captions.isEmpty)
                 }
-                .help(twoWayHelp)
-                fileControl
-                sessionStatus
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                exportMenu
-                Button { controller.openSettings() } label: {
-                    Label(t("设置", "Settings"), systemImage: "gearshape")
-                }
-                .help(t("录写与翻译设置", "Transcription and translation settings"))
-                Button { confirmingClear = true } label: {
-                    Label(t("清屏", "Clear"), systemImage: "trash")
-                }
-                .help(t("清空当前字幕", "Clear current captions"))
-                .disabled(controller.captions.isEmpty)
+                .controlSize(.small)
+                .labelStyle(.iconOnly)
+                .frame(height: 30)
+                .padding(.vertical, 4)
             }
-            .controlSize(.small)
-            .labelStyle(.iconOnly)
-            .frame(height: 30)
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(spacing: 0) {
@@ -445,8 +484,12 @@ private struct TranslationWindowView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(dark ? Color(red: 0.08, green: 0.125, blue: 0.2) : DeskPalette.iceWhite, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .top) { Rectangle().fill(line).frame(height: 1) }
-            .overlay(alignment: .bottom) { Rectangle().fill(line).frame(height: 1) }
+            .overlay(alignment: .top) {
+                if controller.controlsVisible { Rectangle().fill(line).frame(height: 1) }
+            }
+            .overlay(alignment: .bottom) {
+                if controller.controlsVisible { Rectangle().fill(line).frame(height: 1) }
+            }
             .overlay(alignment: controller.captions.isEmpty ? .center : .topLeading) {
                 if controller.captions.isEmpty || controller.failed {
                     Text(controller.speechReady ? t("等待语音…", "Waiting for speech…")
@@ -457,22 +500,23 @@ private struct TranslationWindowView: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                languageControls
-                Divider().frame(height: 16)
-                dropdown(t("推理设备", "Compute"), selection: settings.translationBinding(\.compute), choices: [
-                    ("auto", t("自动", "Automatic")), ("cpu", "CPU"), ("gpu", t("优先 GPU", "Prefer GPU"))
-                ], placeholder: t("自动", "Automatic"))
-                .disabled(controller.running)
-                fontSizePicker(t("原文", "Source"), settings.translationBinding(\.sourceFontSize))
-                    .help(t("原文字号", "Source size"))
-                fontSizePicker(t("译文", "Target"), settings.translationBinding(\.targetFontSize))
-                    .help(t("译文字号", "Translation size"))
-                Toggle(t("显示原文", "Show source"), isOn: settings.translationBinding(\.showSource))
-                    .help(t("译文定稿后继续显示原文", "Keep the source visible after the translation is final"))
-                Spacer(minLength: 0)
-            }.controlSize(.small).frame(height: 30)
-
+            if controller.controlsVisible {
+                HStack(spacing: 6) {
+                    languageControls
+                    Divider().frame(height: 16)
+                    dropdown(t("推理设备", "Compute"), selection: settings.translationBinding(\.compute), choices: [
+                        ("auto", t("自动", "Automatic")), ("cpu", "CPU"), ("gpu", t("优先 GPU", "Prefer GPU"))
+                    ], placeholder: t("自动", "Automatic"))
+                    .disabled(controller.running)
+                    fontSizePicker(t("原文", "Source"), settings.translationBinding(\.sourceFontSize))
+                        .help(t("原文字号", "Source size"))
+                    fontSizePicker(t("译文", "Target"), settings.translationBinding(\.targetFontSize))
+                        .help(t("译文字号", "Translation size"))
+                    Toggle(t("显示原文", "Show source"), isOn: settings.translationBinding(\.showSource))
+                        .help(t("译文定稿后继续显示原文", "Keep the source visible after the translation is final"))
+                    Spacer(minLength: 0)
+                }.controlSize(.small).frame(height: 30).padding(.vertical, 4)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
