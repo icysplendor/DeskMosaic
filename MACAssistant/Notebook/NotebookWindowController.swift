@@ -242,7 +242,8 @@ private final class NotebookCodeWindow: NSObject, NSWindowDelegate, WKScriptMess
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         browser = NotebookWebView(frame: NSRect(x: 0, y: 0, width: 1100, height: 760), configuration: configuration)
         browser.navigationDelegate = self
-        DeskWindowChrome.wrap(browser, in: window, title: window.title); window.center()
+        _ = DeskWindowChrome.wrap(browser, in: window, title: window.title)
+        window.center()
         if let resources = Bundle.main.url(forResource: "NotebookWeb", withExtension: nil) {
             let url = resources.appendingPathComponent("code-editor.html")
             editorURL = url.standardizedFileURL
