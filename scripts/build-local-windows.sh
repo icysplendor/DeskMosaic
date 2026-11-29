@@ -26,7 +26,4 @@ dotnet publish WinAssistant/WinAssistant.csproj -c Release -r win-x64 --self-con
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -p:RequireBundledTranslation=true -p:RequireBundledRecordingEncoder=true -o "$work/publish"
 install -m 755 "$work/publish/DeskMosaic.exe" "$output/DeskMosaic.exe"
-zip -j -q "$work/DeskMosaic-windows-x64-local.zip" "$output/DeskMosaic.exe"
-unzip -t "$work/DeskMosaic-windows-x64-local.zip"
-cp "$work/DeskMosaic-windows-x64-local.zip" "$output/"
 cp build/recording-windows/recording-encoder-source.zip "$output/recording-encoder-source-windows.zip"
