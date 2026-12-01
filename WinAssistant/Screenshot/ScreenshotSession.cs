@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using Microsoft.Win32;
 using WinAssistant.Infrastructure;
 using WinAssistant.Settings;
@@ -68,8 +69,9 @@ internal sealed class ScreenshotSession : IDisposable
 
     private readonly bool englishToolbar = ConfigurationStore.Shared.Configuration.Audio.Language == "en-US";
     private int feedbackButton = -1;
-    private long feedbackStart;
-    private int feedbackGeneration;
+    private readonly SolidColorBrush feedbackBrush = new(Color.FromArgb(72, 82, 92, 118)) { Opacity = 0 };
+    private readonly SolidColorBrush dimBrush = new(Color.FromArgb(122, 0, 0, 0));
+    private CapturedMonitor? instructionMonitor;
     private Rect? selection;
     private Rect? hoverCandidate;
     private ScreenshotTool? activeTool;
@@ -180,30 +182,38 @@ internal sealed class ScreenshotSession : IDisposable
     internal void Render(OverlaySurface surface, DrawingContext drawingContext)
     {
         var bounds = new Rect(0, 0, surface.ActualWidth, surface.ActualHeight);
+        var effectiveSelection = selection ?? hoverCandidate;
+        var visible = effectiveSelection is { } area ? Rect.Intersect(area, surface.Monitor.Bounds) : Rect.Empty;
         if (recording is null)
         {
-            drawingContext.DrawImage(surface.Monitor.ImageSource, bounds);
-            drawingContext.DrawRectangle(new SolidColorBrush(Color.FromArgb(122, 0, 0, 0)), null, bounds);
+            if (visible.IsEmpty)
+            {
+                drawingContext.DrawRectangle(dimBrush, null, bounds);
+            }
+            else
+            {
+                // Keep the clear selection hit-testable over the retained desktop image.
+                var local = surface.GlobalToLocal(visible);
+                drawingContext.DrawRectangle(Brushes.Transparent, null, local);
+                var mask = new GeometryGroup { FillRule = FillRule.EvenOdd };
+                mask.Children.Add(new RectangleGeometry(bounds));
+                mask.Children.Add(new RectangleGeometry(local));
+                drawingContext.DrawGeometry(dimBrush, null, mask);
+            }
         }
 
-        var effectiveSelection = selection ?? hoverCandidate;
         if (effectiveSelection is null)
         {
-            if (surface.Monitor.Bounds.Contains(CursorPoint()))
+            if (surface.Monitor == instructionMonitor)
             {
                 DrawInstruction(surface, drawingContext);
             }
             return;
         }
 
-        var visible = Rect.Intersect(effectiveSelection.Value, surface.Monitor.Bounds);
         if (!visible.IsEmpty)
         {
             drawingContext.PushClip(new RectangleGeometry(surface.GlobalToLocal(visible)));
-            if (recording is null)
-            {
-                drawingContext.DrawImage(surface.Monitor.ImageSource, bounds);
-            }
             DrawAnnotations(surface, drawingContext);
             drawingContext.Pop();
         }
@@ -572,7 +582,11 @@ internal sealed class ScreenshotSession : IDisposable
 
     private void UpdateHover(Point point)
     {
-        hoverCandidate = CandidateAt(point)?.Bounds;
+        var next = CandidateAt(point)?.Bounds;
+        var nextInstructionMonitor = next is null ? monitors.FirstOrDefault(m => m.Bounds.Contains(point)) : null;
+        if (hoverCandidate == next && instructionMonitor == nextInstructionMonitor) return;
+        hoverCandidate = next;
+        instructionMonitor = nextInstructionMonitor;
         Redraw();
     }
 
@@ -924,8 +938,7 @@ internal sealed class ScreenshotSession : IDisposable
 
             if (feedbackButton == index)
             {
-                var remaining = Math.Clamp(1 - (Environment.TickCount64 - feedbackStart) / 130.0, 0, 1);
-                drawingContext.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb((byte)(72 * remaining), 82, 92, 118)), null, inset, 5, 5);
+                drawingContext.DrawRoundedRectangle(feedbackBrush, null, inset, 5, 5);
             }
             if (index == CompactPaletteButtonIndex)
             {
@@ -1421,20 +1434,12 @@ internal sealed class ScreenshotSession : IDisposable
         }
     }
 
-    private async void PulseToolbar(int index)
+    private void PulseToolbar(int index)
     {
         if (!SystemParameters.ClientAreaAnimation) return;
-        var generation = ++feedbackGeneration;
         feedbackButton = index;
-        feedbackStart = Environment.TickCount64;
-        do
-        {
-            foreach (var window in windows) window.Surface.InvalidateVisual();
-            await Task.Delay(20);
-            if (isClosed || generation != feedbackGeneration) return;
-        } while (Environment.TickCount64 - feedbackStart < 130);
-        feedbackButton = -1;
-        foreach (var window in windows) window.Surface.InvalidateVisual();
+        feedbackBrush.BeginAnimation(Brush.OpacityProperty,
+            new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(130)) { FillBehavior = FillBehavior.Stop });
     }
 
     private string ToolbarTitle(int index)

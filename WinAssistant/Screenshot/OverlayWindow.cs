@@ -31,6 +31,8 @@ internal sealed class OverlayWindow : Window
             IsHitTestVisible = true
         };
         var root = new Grid();
+        if (recordingInput is null)
+            root.Background = new ImageBrush(monitor.ImageSource) { Stretch = Stretch.Fill };
         root.Children.Add(Surface);
         root.Children.Add(inputLayer);
 
@@ -106,7 +108,11 @@ internal sealed class OverlayWindow : Window
 
     // Layered windows with this style still display their annotations, while all
     // input goes to the app underneath. Separate RecordingInput windows route tools.
-    internal void MakeRecordingVisual() => AddExtendedStyle(TransparentToInput | NoActivate);
+    internal void MakeRecordingVisual()
+    {
+        ((Grid)Content).Background = null;
+        AddExtendedStyle(TransparentToInput | NoActivate);
+    }
 
     internal void RaiseRecordingControl()
     {
