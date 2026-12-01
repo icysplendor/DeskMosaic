@@ -397,11 +397,8 @@ private struct TranslationWindowView: View {
     private var dark: Bool { settings.theme == "Dark" }
     private let accent = Color(red: 0.30, green: 0.35, blue: 0.45)
     private let stopAccent = Color(red: 0.70, green: 0.24, blue: 0.30)
-    private var sessionButtonTitle: String {
-        if controller.fileCompleted { return t("音频执行完毕", "Completed") }
-        guard controller.running else { return t("开始", "Start") }
-        return controller.twoWaySession ? t("互译结束", "End two-way") : t("翻译结束", "End session")
-    }
+    private let sessionActionWidth: CGFloat = 82
+    private let sessionActionSpacing: CGFloat = 4
     private var canStartTwoWay: Bool {
         !controller.transcribeOnly && controller.sessionOptions.canTranslateTwoWay
     }
@@ -421,16 +418,7 @@ private struct TranslationWindowView: View {
                     ], placeholder: t("请选择", "Select"))
                     .disabled(controller.running)
                     sessionOptions
-                    sessionButton(sessionButtonTitle,
-                                  fill: controller.running ? stopAccent : (dark ? accent : DeskPalette.grayBlue),
-                                  ink: controller.running || dark ? .white : DeskPalette.buttonInk,
-                                  enabled: !controller.fileCompleted) { controller.toggle() }
-                        .padding(.leading, 4)
-                    sessionButton(t("互译", "Two-way"), fill: twoWayFill, ink: .white,
-                                  enabled: !controller.running && !controller.fileCompleted && canStartTwoWay) {
-                        controller.toggle(twoWay: true)
-                    }
-                    .help(twoWayHelp)
+                    sessionActions.padding(.leading, 4)
                     fileControl
                     sessionStatus
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -641,18 +629,38 @@ private struct TranslationWindowView: View {
         .help(help)
     }
 
-    private var twoWayFill: Color {
-        dark ? Color(red: 0.32, green: 0.42, blue: 0.57) : Color(red: 0.27, green: 0.36, blue: 0.50)
+    @ViewBuilder private var sessionActions: some View {
+        if controller.running {
+            let title = controller.twoWaySession
+                ? t("结束互译", "End two-way") : t("结束翻译", "End translation")
+            sessionButton(title, fill: stopAccent, ink: .white,
+                          width: 2 * sessionActionWidth + sessionActionSpacing) { controller.toggle() }
+        } else {
+            let ink: Color = dark ? .white : DeskPalette.buttonInk
+            let twoWayFill = dark
+                ? Color(red: 90/255, green: 105/255, blue: 135/255)
+                : Color(red: 195/255, green: 209/255, blue: 238/255)
+            HStack(spacing: sessionActionSpacing) {
+                sessionButton(controller.fileCompleted ? t("音频执行完毕", "Completed") : t("开始", "Start"),
+                              fill: dark ? accent : DeskPalette.grayBlue, ink: ink,
+                              width: sessionActionWidth, enabled: !controller.fileCompleted) { controller.toggle() }
+                sessionButton(t("互译", "Two-way"), fill: twoWayFill, ink: ink,
+                              width: sessionActionWidth, enabled: !controller.fileCompleted && canStartTwoWay) {
+                    controller.toggle(twoWay: true)
+                }
+                .help(twoWayHelp)
+            }
+        }
     }
 
-    private func sessionButton(_ title: String, fill: Color, ink: Color, enabled: Bool,
-                               action: @escaping () -> Void) -> some View {
+    private func sessionButton(_ title: String, fill: Color, ink: Color, width: CGFloat,
+                               enabled: Bool = true, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(ink)
-                .frame(width: 82, height: 28)
+                .frame(width: width, height: 28)
                 .background(fill, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())
         }

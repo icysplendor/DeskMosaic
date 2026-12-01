@@ -17,6 +17,8 @@ namespace WinAssistant.Translation;
 internal sealed class TranslationWindow : Window
 {
     private const int ImportSource = 3;
+    private const double SessionActionWidth = 82;
+    private const double SessionActionSpacing = 4;
     private static readonly string[] AudioExtensions = [".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff", ".webm"];
     private string? audioFile;
     private bool changingSource;
@@ -40,6 +42,7 @@ internal sealed class TranslationWindow : Window
     private Brush Danger => (Brush)Resources["CaptionDanger"];
     private readonly Button start = new();
     private readonly Button twoWay = new();
+    private readonly Button endSession = new() { Visibility = Visibility.Collapsed };
     private readonly Button clear = new() { IsEnabled = false };
     private readonly CheckBox transcribeOnly = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
     private readonly CheckBox recordAudio = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
@@ -89,6 +92,10 @@ internal sealed class TranslationWindow : Window
         };
         start.Click += (_, _) => Toggle(twoWayMode: false);
         twoWay.Click += (_, _) => Toggle(twoWayMode: true);
+        endSession.Click += (_, _) =>
+        {
+            if (session is not null) Toggle(twoWayMode: false);
+        };
         clear.Click += (_, _) => ConfirmClearTranscript();
         showSource.Click += (_, _) =>
         {
@@ -132,24 +139,27 @@ internal sealed class TranslationWindow : Window
 
         foreach (var picker in new[] { audioSource, sourceLanguage, targetLanguage })
             picker.Style = (Style)Resources["CaptionPicker"];
-        foreach (var button in new[] { start, twoWay, clear, swapLanguages })
+        foreach (var button in new[] { start, twoWay, endSession, clear, swapLanguages })
             button.Style = (Style)Resources["CaptionButton"];
         swapLanguages.VerticalAlignment = VerticalAlignment.Center;
-        Resources["StartFill"] = dark ? Accent : ColorBrush(ThemeManager.GrayBlue);
-        Resources["StartInk"] = dark ? Brushes.White : ColorBrush(ThemeManager.ButtonInk);
-        start.Background = start.BorderBrush = (Brush)Resources["StartFill"];
-        start.Foreground = (Brush)Resources["StartInk"];
-        foreach (var action in new[] { start, twoWay })
+        foreach (var action in new[] { start, twoWay, endSession })
         {
-            action.Width = 82;
+            action.Width = SessionActionWidth;
             action.Height = action.MinHeight = 28;
             action.Padding = new Thickness(2, 0, 2, 0);
             action.FontSize = 13;
             action.VerticalAlignment = VerticalAlignment.Center;
         }
-        twoWay.Background = twoWay.BorderBrush = ColorBrush(dark ? "#526B91" : "#455C80");
-        twoWay.Foreground = Brushes.White;
+        var actionInk = dark ? Brushes.White : ColorBrush(ThemeManager.ButtonInk);
+        start.Background = start.BorderBrush = dark ? Accent : ColorBrush(ThemeManager.GrayBlue);
+        start.Foreground = twoWay.Foreground = actionInk;
+        start.Content = T("开始", "Start");
+        twoWay.Background = twoWay.BorderBrush = ColorBrush(dark ? "#5A6987" : "#C3D1EE");
         twoWay.Content = T("互译", "Two-way");
+
+        endSession.Width = 2 * SessionActionWidth + SessionActionSpacing;
+        endSession.Background = endSession.BorderBrush = Danger;
+        endSession.Foreground = Brushes.White;
         ToolTipService.SetShowOnDisabled(twoWay, true);
         clear.Content = T("清屏", "Clear");
         clear.ToolTip = T("清空当前字幕", "Clear current captions");
@@ -272,8 +282,10 @@ internal sealed class TranslationWindow : Window
         actions.Children.Add(advancedReview);
         actions.Children.Add(start);
         actions.Children.Add(twoWay);
+        actions.Children.Add(endSession);
         start.Margin = new Thickness(8, 0, 0, 0);
-        twoWay.Margin = new Thickness(4, 0, 0, 0);
+        twoWay.Margin = new Thickness(SessionActionSpacing, 0, 0, 0);
+        endSession.Margin = start.Margin;
         foreach (var picker in new[] { compute, originalSize, translationSize })
             picker.Style = (Style)Resources["CaptionPicker"];
         compute.Items.Add(new ComboBoxItem { Tag = "auto", Content = T("自动", "Automatic") });
@@ -435,18 +447,22 @@ internal sealed class TranslationWindow : Window
         var options = SessionOptions();
         UpdateAdvancedReview(options);
         bool twoWayReady = options.CanTranslateTwoWay;
+        bool running = session is not null;
+        bool focusEnd = running && (start.IsKeyboardFocused || twoWay.IsKeyboardFocused);
+        bool focusStart = !running && !fileCompleted && endSession.IsKeyboardFocused;
 
         twoWay.IsEnabled = session is null && !fileCompleted && translating && twoWayReady;
         twoWay.ToolTip = !translating
             ? T("互译需要关闭「仅记录」", "Turn off Transcribe only to use two-way translation")
             : twoWayReady ? T("开始中英互译，按段落自动选择方向", "Start two-way translation and choose a direction per paragraph")
                 : T("需要中英流式识别模型和文本翻译模型", "Requires Chinese/English streaming recognition and a translation model");
-        start.IsEnabled = !fileCompleted;
-        start.Content = fileCompleted ? T("音频执行完毕", "Completed")
-            : session is null ? T("开始", "Start")
-            : twoWaySession ? T("互译结束", "End two-way") : T("翻译结束", "End session");
-        start.Background = start.BorderBrush = session is null ? (Brush)Resources["StartFill"] : Danger;
-        start.Foreground = session is null ? (Brush)Resources["StartInk"] : Brushes.White;
+        start.IsEnabled = !running && !fileCompleted;
+        start.Content = fileCompleted ? T("音频执行完毕", "Completed") : T("开始", "Start");
+        endSession.Content = twoWaySession ? T("结束互译", "End two-way") : T("结束翻译", "End translation");
+        start.Visibility = twoWay.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
+        endSession.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        if (focusEnd) endSession.Focus();
+        if (focusStart) start.Focus();
         swapLanguages.IsEnabled = session is null && translating && sourceLanguage.SelectedValue is string source &&
             targetLanguage.SelectedValue is string target &&
             options.SessionSourceLanguages.Contains(target) && options.TargetLanguagesFor(target).Contains(source);
