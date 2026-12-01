@@ -5,6 +5,7 @@
 - This project uses the `main` branch. Do not create or switch branches unless the user explicitly requests it.
 - After completing and validating any repository update, automatically stage the files that belong to the current task, create a concise commit, and push the current `main` branch to `origin`.
 - GitHub Actions is manual-only. Keep workflows limited to `workflow_dispatch`, and never dispatch, rerun, or otherwise start a GitHub Actions workflow after a push unless the user explicitly asks for that run.
+- Before dispatching a GitHub Actions packaging run, delete all existing Actions artifacts across this repository and verify the artifact list is empty.
 - Do not wait for a separate commit or push request unless the user explicitly asks not to commit or not to push.
 - Never include unrelated user changes in a commit. If unrelated or ambiguous changes are present, preserve them and stage only the task-related paths; ask the user before proceeding only when the scopes cannot be separated safely.
 - If commit or push is blocked by authentication, permissions, conflicts, failed checks, or remote changes, report the exact blocker and keep the local work intact.
