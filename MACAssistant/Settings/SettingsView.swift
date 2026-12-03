@@ -964,6 +964,8 @@ struct DeskPlainButtonStyle: ButtonStyle {
 
 @MainActor
 enum DeskWindowChrome {
+    static let headerHeight: CGFloat = 38
+
     static func configure(_ window: NSWindow) {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -979,7 +981,8 @@ enum DeskWindowChrome {
         configure(window)
         let bounds = window.contentView?.bounds ?? content.bounds
         let root = NSView(frame: bounds)
-        let header = NotebookTitlebar(frame: NSRect(x: 0, y: bounds.height - 38, width: bounds.width, height: 38))
+        let header = NotebookTitlebar(frame: NSRect(x: 0, y: bounds.height - headerHeight,
+                                                  width: bounds.width, height: headerHeight))
         header.translatesAutoresizingMaskIntoConstraints = false
         let label = NSTextField(labelWithString: title)
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -995,9 +998,9 @@ enum DeskWindowChrome {
         content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
         root.addSubview(header)
-        let headerHeight = header.heightAnchor.constraint(equalToConstant: 38)
+        let height = header.heightAnchor.constraint(equalToConstant: headerHeight)
         NSLayoutConstraint.activate([
-            headerHeight,
+            height,
             header.topAnchor.constraint(equalTo: root.topAnchor),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -1007,9 +1010,9 @@ enum DeskWindowChrome {
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
         window.contentView = root
-        return { [weak header, weak headerHeight] visible in
+        return { [weak header, weak height] visible in
             header?.isHidden = !visible
-            headerHeight?.constant = visible ? 38 : 0
+            height?.constant = visible ? Self.headerHeight : 0
         }
     }
 

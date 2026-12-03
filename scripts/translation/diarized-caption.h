@@ -93,6 +93,31 @@ static CaptionRange caption_range(const CaptionWord *words, size_t count, size_t
   return finish >= start ? (CaptionRange){start, finish} : fallback;
 }
 
+static size_t caption_boundary(const CaptionCorrection *correction, const char *text, size_t begin, size_t limit,
+                               const CaptionWord *words, size_t count) {
+  if (limit <= begin) return 0;
+  size_t readable = paragraph_boundary(text + begin, limit - begin);
+  size_t boundary = readable ? begin + readable : 0;
+  if (!correction->directory && !correction->moss) return boundary;
+
+  size_t first = 0;
+  while (first < count && words[first].start < begin) ++first;
+  while (begin < limit && isspace((unsigned char)text[begin])) ++begin;
+  if (first == count || words[first].start != begin) return boundary;
+
+  // Close continuous speech before the review audio limit. Leave room for
+  // recognition lag, word alignment and the context around each audio clip.
+  double deadline = words[first].time + CorrectionMaxSeconds - 5.0;
+  for (size_t i = first + 1; i < count && words[i].end <= limit; ++i) {
+    if (boundary && words[i].start >= boundary) break;
+    if (words[i].time < deadline) continue;
+    size_t previous_end = words[i].start;
+    while (previous_end > begin && isspace((unsigned char)text[previous_end - 1])) --previous_end;
+    if (words[i - 1].aligned_end == previous_end) return words[i].start;
+  }
+  return boundary;
+}
+
 // The preview receives text boundaries, while the caption itself still
 // follows the normal paragraph rules. Offsets are relative to its UTF-8 text.
 static int emit_caption_turns(uint32_t source, const CaptionWord *words, size_t count, size_t begin, size_t end) {
@@ -129,15 +154,19 @@ static void finalize_caption(CaptionCorrection *correction, uint32_t source, int
     size_t next = first;
     while (next < count && words[next].start < end) ++next;
 
+    int isolated = isolated_audio.end > isolated_audio.start;
     CaptionRange audio = isolated_audio;
-    int isolated = audio.end > audio.start;
     // A split often shares audio with the next paragraph. Use only the
     // matched tokens here; the display range may extend over an unmapped tail.
-    if (!isolated && first < next && words[first].start == begin &&
-        words[next - 1].aligned_end == end) {
-      audio.start = fmax(0, words[first].time - ZipformerTokenContext);
-      audio.end = fmin(fallback.end + 0.20, words[next - 1].last_token + 0.10);
-      if (next < count) audio.end = fmin(audio.end, words[next].time - ZipformerTokenContext);
+    if ((!isolated || audio.end - audio.start > CorrectionMaxSeconds) &&
+        first < next && words[first].start == begin && words[next - 1].aligned_end == end) {
+      CaptionRange aligned = {fmax(0, words[first].time - ZipformerTokenContext),
+                              fmin(fallback.end + 0.20, words[next - 1].last_token + 0.10)};
+      if (next < count) aligned.end = fmin(aligned.end, words[next].time - ZipformerTokenContext);
+      if (!isolated || (aligned.end > aligned.start && aligned.end - aligned.start <= CorrectionMaxSeconds)) {
+        audio = aligned;
+        isolated = 0;
+      }
     }
     enum CorrectionSkip skip = correction_offer(correction, source, speaker, text + begin, end - begin,
                                                  range, audio, isolated);
@@ -213,9 +242,9 @@ static void publish_diarized_caption(DiarizedCaption *caption, uint32_t source,
   size_t limit = flush ? total : correction->live_turns ? scored_limit : scored;
   if (limit > total) limit = total;
   size_t cut;
-  while (limit > start && (cut = paragraph_boundary(joined + start, limit - start)) != 0) {
-    finalize_caption(correction, source, speaker, joined, start, start + cut, words, count, fallback, (CaptionRange){0});
-    start += cut;
+  while ((cut = caption_boundary(correction, joined, start, limit, words, count)) != 0) {
+    finalize_caption(correction, source, speaker, joined, start, cut, words, count, fallback, (CaptionRange){0});
+    start = cut;
     while (start < total && joined[start] == ' ') ++start;
   }
   if (flush) {
@@ -239,11 +268,12 @@ static void publish_diarized_caption(DiarizedCaption *caption, uint32_t source,
     memcpy(caption->text, joined + start, total - start + 1);
     caption->word_count = 0;
     for (size_t i = 0; i < count && caption->word_count < DiarizedWords; ++i) {
-      if (words[i].start < start) continue;
-      words[i].start -= start;
-      words[i].end -= start;
-      words[i].aligned_end -= start;
-      caption->words[caption->word_count++] = words[i];
+      CaptionWord word = words[i];
+      if (word.start < start) continue;
+      word.start -= start;
+      word.end -= start;
+      word.aligned_end -= start;
+      caption->words[caption->word_count++] = word;
     }
     caption->last_word_time = caption->word_count ? caption->words[caption->word_count - 1].time : 0;
     caption->acoustic = (CaptionParagraph){0};
@@ -268,7 +298,8 @@ static void publish_diarized_caption(DiarizedCaption *caption, uint32_t source,
   }
   caption->speaker = speaker;
   if (start < total) {
-    size_t shown = correction->live_turns ? start + paragraph_preview_length(joined + start, total - start) : total;
+    size_t preview_cut = correction->live_turns ? caption_boundary(correction, joined, start, total, words, count) : 0;
+    size_t shown = preview_cut ? preview_cut : total;
     size_t stable_end = scored_limit < shown ? scored_limit : shown;
     unsigned boundary = preview_sentence_boundary(joined + start, stable_end > start ? stable_end - start : 0);
     if (correction->live_turns) speaker = emit_caption_turns(source, words, count, start, shown);

@@ -8,6 +8,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
 
     @Published private var speakerNames: [Int: String] = [:]
     private static let audioExtensions = ["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "webm"]
+    private static let expandedMinimumHeight: CGFloat = 310
     @Published private(set) var audioFile: URL?
     @Published private(set) var fileSession = false
     @Published private(set) var fileCompleted = false
@@ -59,7 +60,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
             let newWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 490),
                                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                      backing: .buffered, defer: false)
-            newWindow.minSize = NSSize(width: 700, height: 310)
+            newWindow.minSize = NSSize(width: 700, height: Self.expandedMinimumHeight)
             newWindow.level = .floating
             newWindow.isReleasedWhenClosed = false
             newWindow.delegate = self
@@ -79,7 +80,8 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         guard let window, window.isVisible, !window.isMiniaturized else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if window.frame.contains(NSEvent.mouseLocation) || NSEvent.pressedMouseButtons != 0
-            || window.inLiveResize || window.attachedSheet != nil || NSApp.modalWindow != nil {
+            || window.inLiveResize || window.isZoomed || window.styleMask.contains(.fullScreen)
+            || window.attachedSheet != nil || NSApp.modalWindow != nil {
             pointerLeftAt = nil
             setControlsVisible(true)
         } else if let pointerLeftAt {
@@ -90,9 +92,15 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     }
 
     private func setControlsVisible(_ visible: Bool) {
-        guard controlsVisible != visible else { return }
+        guard controlsVisible != visible, let window else { return }
+        let controlsHeight = DeskWindowChrome.headerHeight + TranslationWindowView.controlsHeight
+        var frame = window.frame
+        frame.size.height += visible ? controlsHeight : -controlsHeight
         controlsVisible = visible
         showTitleBar?(visible)
+        window.minSize.height = Self.expandedMinimumHeight - (visible ? 0 : controlsHeight)
+        // AppKit frames are anchored at their bottom edge.
+        window.setFrame(frame, display: window.isVisible)
     }
 
     func stop() {
@@ -363,6 +371,10 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
 }
 
 private struct TranslationWindowView: View {
+    private static let rowHeight: CGFloat = 38
+    private static let rowSpacing: CGFloat = 2
+    static let controlsHeight = 2 * (rowHeight + rowSpacing)
+
     @ObservedObject var controller: TranslationWindowController
     @EnvironmentObject private var settings: SettingsManager
     @State private var scrollPosition = CaptionScrollPosition()
@@ -407,7 +419,7 @@ private struct TranslationWindowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Self.rowSpacing) {
             if controller.controlsVisible {
                 HStack(spacing: 4) {
                     dropdown(t("音源", "Audio source"), selection: audioSource, choices: [
@@ -435,8 +447,25 @@ private struct TranslationWindowView: View {
                 }
                 .controlSize(.small)
                 .labelStyle(.iconOnly)
-                .frame(height: 30)
-                .padding(.vertical, 4)
+                .frame(height: Self.rowHeight)
+
+                HStack(spacing: 6) {
+                    languageControls
+                    Divider().frame(height: 16)
+                    dropdown(t("推理设备", "Compute"), selection: settings.translationBinding(\.compute), choices: [
+                        ("auto", t("自动", "Automatic")), ("cpu", "CPU"), ("gpu", t("优先 GPU", "Prefer GPU"))
+                    ], placeholder: t("自动", "Automatic"))
+                    .disabled(controller.running)
+                    fontSizePicker(t("原文", "Source"), settings.translationBinding(\.sourceFontSize))
+                        .help(t("原文字号", "Source size"))
+                    fontSizePicker(t("译文", "Target"), settings.translationBinding(\.targetFontSize))
+                        .help(t("译文字号", "Translation size"))
+                    Toggle(t("显示原文", "Show source"), isOn: settings.translationBinding(\.showSource))
+                        .help(t("译文定稿后继续显示原文", "Keep the source visible after the translation is final"))
+                    Spacer(minLength: 0)
+                }
+                .controlSize(.small)
+                .frame(height: Self.rowHeight)
             }
             ScrollViewReader { reader in
                 ScrollView {
@@ -487,28 +516,10 @@ private struct TranslationWindowView: View {
                         .padding(8)
                 }
             }
-
-            if controller.controlsVisible {
-                HStack(spacing: 6) {
-                    languageControls
-                    Divider().frame(height: 16)
-                    dropdown(t("推理设备", "Compute"), selection: settings.translationBinding(\.compute), choices: [
-                        ("auto", t("自动", "Automatic")), ("cpu", "CPU"), ("gpu", t("优先 GPU", "Prefer GPU"))
-                    ], placeholder: t("自动", "Automatic"))
-                    .disabled(controller.running)
-                    fontSizePicker(t("原文", "Source"), settings.translationBinding(\.sourceFontSize))
-                        .help(t("原文字号", "Source size"))
-                    fontSizePicker(t("译文", "Target"), settings.translationBinding(\.targetFontSize))
-                        .help(t("译文字号", "Translation size"))
-                    Toggle(t("显示原文", "Show source"), isOn: settings.translationBinding(\.showSource))
-                        .help(t("译文定稿后继续显示原文", "Keep the source visible after the translation is final"))
-                    Spacer(minLength: 0)
-                }.controlSize(.small).frame(height: 30).padding(.vertical, 4)
-            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 3)
-        .frame(minWidth: 670, minHeight: 270)
+        .frame(minWidth: 670, minHeight: 270 - (controller.controlsVisible ? 0 : Self.controlsHeight))
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
             guard !controller.running, providers.count == 1, let provider = providers.first else { return false }
             _ = provider.loadObject(ofClass: NSURL.self) { url, _ in

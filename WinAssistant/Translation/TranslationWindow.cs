@@ -134,7 +134,7 @@ internal sealed class TranslationWindow : Window
             Orientation = Orientation.Horizontal, Height = 36, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 5, 0, 4)
         };
-        DockPanel.SetDock(toolbar, Dock.Bottom);
+        DockPanel.SetDock(toolbar, Dock.Top);
         root.Children.Add(toolbar);
 
         foreach (var picker in new[] { audioSource, sourceLanguage, targetLanguage })
@@ -366,6 +366,8 @@ internal sealed class TranslationWindow : Window
         var titleBar = shell.Children[0];
         var chrome = WindowChrome.GetWindowChrome(this);
         double titleHeight = chrome.CaptionHeight;
+        double expandedMinimumHeight = MinHeight;
+        double controlsHeight = 0;
         Content = new Border
         {
             Child = shell, Background = Background, BorderThickness = new Thickness(1),
@@ -377,9 +379,20 @@ internal sealed class TranslationWindow : Window
         {
             var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (titleBar.Visibility == visibility) return;
+            if (!visible)
+            {
+                controlsHeight = titleBar.RenderSize.Height
+                    + sessionBar.Height + sessionBar.Margin.Top + sessionBar.Margin.Bottom
+                    + toolbar.Height + toolbar.Margin.Top + toolbar.Margin.Bottom;
+            }
+            double heightChange = visible ? controlsHeight : -controlsHeight;
+            var bounds = WindowState == WindowState.Normal
+                ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
             titleBar.Visibility = toolbar.Visibility = sessionBar.Visibility = visibility;
             chrome.CaptionHeight = visible ? titleHeight : 0;
-            captionFrame.BorderThickness = visible ? new Thickness(0, 1, 0, 1) : new Thickness(0);
+            MinHeight = expandedMinimumHeight - (visible ? 0 : controlsHeight);
+            Height = bounds.Height + heightChange;
+            Top = bounds.Top - heightChange;
         }
 
         bool PickerIsOpen() => audioSource.IsDropDownOpen || sourceLanguage.IsDropDownOpen
@@ -399,7 +412,8 @@ internal sealed class TranslationWindow : Window
                 return;
             var point = PointFromScreen(new Point(cursor.X, cursor.Y));
             var now = Environment.TickCount64;
-            if (new Rect(RenderSize).Contains(point) || PickerIsOpen() || Mouse.Captured is not null || now < revealUntil)
+            if (WindowState == WindowState.Maximized || new Rect(RenderSize).Contains(point)
+                || PickerIsOpen() || Mouse.Captured is not null || now < revealUntil)
             {
                 pointerLeftAt = null;
                 ShowControls(true);

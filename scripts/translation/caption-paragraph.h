@@ -104,14 +104,6 @@ static size_t paragraph_boundary(const char *text, size_t stable) {
   return 0;
 }
 
-// Keep a possible next paragraph out of the visible draft until the
-// boundary is confirmed by the stable prefix. Its first words then arrive
-// after the preceding caption has been finalized.
-static size_t paragraph_preview_length(const char *text, size_t length) {
-  size_t boundary = paragraph_boundary(text, length);
-  return boundary ? boundary : length;
-}
-
 static const char *caption_separator(const char *previous, size_t length, const char *next) {
   if (!length || !*next || previous[length - 1] == ' ' || *next == ' ') return "";
   size_t last = length - 1, width;

@@ -431,13 +431,12 @@ int main(int argc, char **argv) {
           while (start < length && ((unsigned char)text[start] & 0xc0) == 0x80) ++start;
           while (start < length && text[start] == ' ') ++start;
           // A readable paragraph can close without resetting the acoustic decoder.
-          size_t cut = stable > start ? paragraph_boundary(text + start, stable - start) : 0;
-          while (cut) {
-            finalize_caption(&correction, source, 0, text, start, start + cut, words, word_count, fallback, (CaptionRange){0});
-            start += cut;
+          size_t cut;
+          while ((cut = caption_boundary(&correction, text, start, stable, words, word_count)) != 0) {
+            finalize_caption(&correction, source, 0, text, start, cut, words, word_count, fallback, (CaptionRange){0});
+            start = cut;
             paragraph->published = start;
             while (start < length && text[start] == ' ') ++start;
-            cut = stable > start ? paragraph_boundary(text + start, stable - start) : 0;
           }
           if (start < length) {
             if (final) {
@@ -445,7 +444,8 @@ int main(int argc, char **argv) {
                 ? (CaptionRange){audio->stream_origin, audio->last_signal + 0.20} : (CaptionRange){0};
               finalize_caption(&correction, source, 0, text, start, length, words, word_count, fallback, isolated_audio);
             } else if (!file_transcription) {
-              size_t shown = start + paragraph_preview_length(text + start, length - start);
+              size_t preview_cut = caption_boundary(&correction, text, start, length, words, word_count);
+              size_t shown = preview_cut ? preview_cut : length;
               size_t stable_end = stable < shown ? stable : shown;
               unsigned boundary = preview_sentence_boundary(text + start, stable_end > start ? stable_end - start : 0);
               emit_caption(source, '0', boundary, 0, caption_range(words, word_count, start, shown, fallback),
