@@ -17,6 +17,7 @@ namespace WinAssistant.Translation;
 internal sealed class TranslationWindow : Window
 {
     private const int ImportSource = 3;
+    private const double ToolbarIconSize = 28;
     private const double SessionActionWidth = 82;
     private const double SessionActionSpacing = 4;
     private static readonly string[] AudioExtensions = [".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".aif", ".aiff", ".webm"];
@@ -25,13 +26,14 @@ internal sealed class TranslationWindow : Window
     private bool fileSession;
     private bool fileCompleted;
     private readonly Button fileNotice = new() { Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly ComboBoxItem importAudioOption = new();
     private readonly StackPanel captions = new();
     private readonly ScrollViewer history;
     private readonly DispatcherTimer chromeTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private ContextMenu? exportMenu;
     private long? pointerLeftAt;
     private long revealUntil;
-    private readonly TextBlock status = new() { TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 195, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock status = new() { TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly Border statusIndicator = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock empty = new() { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private Border? latest;
@@ -44,19 +46,19 @@ internal sealed class TranslationWindow : Window
     private readonly Button twoWay = new();
     private readonly Button endSession = new() { Visibility = Visibility.Collapsed };
     private readonly Button clear = new() { IsEnabled = false };
-    private readonly CheckBox transcribeOnly = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-    private readonly CheckBox recordAudio = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-    private readonly Button advancedReview = new() { Margin = new Thickness(8, 0, 0, 0) };
+    private readonly CheckBox transcribeOnly = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly CheckBox recordAudio = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+    private readonly Button advancedReview = new() { Margin = new Thickness(6, 0, 0, 0) };
     private readonly System.Windows.Shapes.Path reviewGlyph = new() { Width = 15, Height = 15, Stretch = Stretch.Uniform,
         StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
     private readonly CheckBox showSource = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox audioSource = new() { Width = 112, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ComboBox sourceLanguage = new() { Width = 96, SelectedValuePath = "Tag" };
-    private readonly ComboBox targetLanguage = new() { Width = 96, SelectedValuePath = "Tag" };
-    private readonly Button swapLanguages = new() { Padding = new Thickness(8, 3, 8, 3), VerticalAlignment = VerticalAlignment.Bottom };
-    private readonly ComboBox compute = new() { MinWidth = 85, SelectedValuePath = "Tag" };
-    private readonly ComboBox originalSize = new() { Width = 53 };
-    private readonly ComboBox translationSize = new() { Width = 53 };
+    private readonly ComboBox sourceLanguage = new() { Width = 94, SelectedValuePath = "Tag" };
+    private readonly ComboBox targetLanguage = new() { Width = 94, SelectedValuePath = "Tag" };
+    private readonly Button swapLanguages = new() { Width = ToolbarIconSize };
+    private readonly ComboBox compute = new() { Width = 70, SelectedValuePath = "Tag" };
+    private readonly ComboBox originalSize = new() { Width = 44 };
+    private readonly ComboBox translationSize = new() { Width = 44 };
     private readonly Button export = new() { IsEnabled = false };
     private readonly List<TranslationCaption> transcript = new();
     private sealed record CaptionRow(Border Card, TextBlock Original, TextBlock Translation, TextBox Speaker,
@@ -129,26 +131,27 @@ internal sealed class TranslationWindow : Window
             Source = new Uri("pack://application:,,,/Translation/TranslationWindowStyles.xaml", UriKind.Absolute)
         });
         var root = new DockPanel { Margin = new Thickness(8, 2, 8, 2) };
-        var toolbar = new StackPanel
+        var preferencesBar = new DockPanel { Height = 36, Margin = new Thickness(0, 2, 0, 2) };
+        TextElement.SetFontSize(preferencesBar, 12);
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var utility = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Height = 36, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 5, 0, 4)
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center
         };
-        DockPanel.SetDock(toolbar, Dock.Top);
-        root.Children.Add(toolbar);
+        DockPanel.SetDock(utility, Dock.Right);
+        preferencesBar.Children.Add(utility);
+        preferencesBar.Children.Add(toolbar);
+        DockPanel.SetDock(preferencesBar, Dock.Top);
+        root.Children.Add(preferencesBar);
 
         foreach (var picker in new[] { audioSource, sourceLanguage, targetLanguage })
             picker.Style = (Style)Resources["CaptionPicker"];
-        foreach (var button in new[] { start, twoWay, endSession, clear, swapLanguages })
-            button.Style = (Style)Resources["CaptionButton"];
-        swapLanguages.VerticalAlignment = VerticalAlignment.Center;
         foreach (var action in new[] { start, twoWay, endSession })
         {
+            action.Style = (Style)Resources["CaptionToolbarButton"];
             action.Width = SessionActionWidth;
-            action.Height = action.MinHeight = 28;
             action.Padding = new Thickness(2, 0, 2, 0);
             action.FontSize = 13;
-            action.VerticalAlignment = VerticalAlignment.Center;
         }
         var actionInk = dark ? Brushes.White : ColorBrush(ThemeManager.ButtonInk);
         start.Background = start.BorderBrush = dark ? Accent : ColorBrush(ThemeManager.GrayBlue);
@@ -161,33 +164,32 @@ internal sealed class TranslationWindow : Window
         endSession.Background = endSession.BorderBrush = Danger;
         endSession.Foreground = Brushes.White;
         ToolTipService.SetShowOnDisabled(twoWay, true);
-        clear.Content = T("清屏", "Clear");
-        clear.ToolTip = T("清空当前字幕", "Clear current captions");
         showSource.Foreground = Foreground;
         showSource.Content = T("显示原文", "Show source");
         showSource.ToolTip = T("译文定稿后继续显示原文", "Keep the source visible after the translation is final");
-        showSource.Margin = new Thickness(4, 0, 8, 0);
         var settings = new Button();
         StyleToolbarIcon(settings, "\uE713", T("录写/翻译设置", "Transcribe / Translate settings"));
         settings.Click += (_, _) => { Hide(); Stop(); openSettings(); };
         StyleToolbarIcon(export, "\uE74E", T("导出全文", "Export transcript"));
-        export.Margin = new Thickness(0, 0, 6, 0);
         export.Click += (_, _) => OpenExportMenu();
-        audioSource.Margin = new Thickness(0, 0, 6, 0);
         audioSource.ToolTip = T("音源", "Audio source");
         AutomationProperties.SetName(audioSource, T("音源", "Audio source"));
 
-        var state = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        var state = new DockPanel
+        {
+            MaxWidth = 155, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0)
+        };
         status.Foreground = Muted;
+        DockPanel.SetDock(statusIndicator, Dock.Left);
         state.Children.Add(statusIndicator);
         state.Children.Add(status);
-
-        status.MaxWidth = 140;
 
         audioSource.Items.Add(T("电脑声音", "System audio"));
         audioSource.Items.Add(T("麦克风", "Microphone"));
         audioSource.Items.Add(T("电脑声＋麦克风", "System + mic"));
-        audioSource.Items.Add(T("导入音频", "Import audio"));
+        importAudioOption.Content = T("导入音频", "Import audio");
+        audioSource.Items.Add(importAudioOption);
         audioSource.SelectionChanged += (_, _) =>
         {
             int index = audioSource.SelectedIndex;
@@ -220,10 +222,8 @@ internal sealed class TranslationWindow : Window
             UpdateLanguageControls();
         };
         targetLanguage.SelectionChanged += (_, _) => UpdateLanguageControls();
-        swapLanguages.Content = "⇄";
-        swapLanguages.ToolTip = T("交换语言", "Swap languages");
-        AutomationProperties.SetName(swapLanguages, T("交换语言", "Swap languages"));
-        swapLanguages.Margin = new Thickness(8, 0, 8, 0);
+        StyleToolbarIcon(swapLanguages, "\uE8AB", T("交换语言", "Swap languages"));
+        swapLanguages.Margin = new Thickness(4, 0, 4, 0);
         swapLanguages.Click += (_, _) =>
         {
             var source = sourceLanguage.SelectedValue;
@@ -234,22 +234,23 @@ internal sealed class TranslationWindow : Window
         AutomationProperties.SetName(targetLanguage, T("目标语言", "Target language"));
         sourceLanguage.ToolTip = T("源语言", "Source language");
         targetLanguage.ToolTip = T("目标语言", "Target language");
-        var sessionBar = new DockPanel { Height = 36, Margin = new Thickness(0, 4, 0, 5) };
+        var sessionBar = new DockPanel { Height = 36, Margin = new Thickness(0, 2, 0, 2) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var utility = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(utility, Dock.Right);
-        sessionBar.Children.Add(utility);
         DockPanel.SetDock(actions, Dock.Left);
         sessionBar.Children.Add(actions);
-        state.HorizontalAlignment = HorizontalAlignment.Right;
         sessionBar.Children.Add(state);
         DockPanel.SetDock(sessionBar, Dock.Top);
         root.Children.Insert(0, sessionBar);
         actions.Children.Add(audioSource);
+        StyleToolbarIcon(fileNotice, "\uE8E5", T("更换音频文件", "Change audio file"));
+        fileNotice.Margin = new Thickness(4, 0, 0, 0);
+        fileNotice.Click += (_, _) => ChooseAudioFile();
+        actions.Children.Add(fileNotice);
+        actions.Children.Add(ToolbarDivider());
         toolbar.Children.Add(sourceLanguage);
         toolbar.Children.Add(swapLanguages);
         toolbar.Children.Add(targetLanguage);
-        toolbar.Children.Add(new Border { Width = 1, Height = 16, Background = Line, Margin = new Thickness(6, 0, 6, 0) });
+        toolbar.Children.Add(ToolbarDivider());
         transcribeOnly.Foreground = Foreground;
         transcribeOnly.Content = T("仅记录", "Transcribe only");
         transcribeOnly.ToolTip = T("仅记录原文字幕", "Record source captions only");
@@ -262,7 +263,6 @@ internal sealed class TranslationWindow : Window
             ConfigurationStore.Shared.Update(config => config.Translation.RecordAudio = recordAudio.IsChecked == true);
         actions.Children.Add(recordAudio);
         StyleToolbarIcon(advancedReview, "\uE73E", T("高级复核", "Advanced review"));
-        advancedReview.Width = 30;
         advancedReview.Content = reviewGlyph;
         ToolTipService.SetShowOnDisabled(advancedReview, true);
         advancedReview.Click += (_, _) =>
@@ -280,17 +280,16 @@ internal sealed class TranslationWindow : Window
         };
         Activated += (_, _) => UpdateAdvancedReview(SessionOptions());
         actions.Children.Add(advancedReview);
+        actions.Children.Add(ToolbarDivider());
         actions.Children.Add(start);
         actions.Children.Add(twoWay);
         actions.Children.Add(endSession);
-        start.Margin = new Thickness(8, 0, 0, 0);
         twoWay.Margin = new Thickness(SessionActionSpacing, 0, 0, 0);
-        endSession.Margin = start.Margin;
         foreach (var picker in new[] { compute, originalSize, translationSize })
             picker.Style = (Style)Resources["CaptionPicker"];
-        compute.Items.Add(new ComboBoxItem { Tag = "auto", Content = T("自动", "Automatic") });
+        compute.Items.Add(new ComboBoxItem { Tag = "auto", Content = T("自动", "Auto") });
         compute.Items.Add(new ComboBoxItem { Tag = "cpu", Content = "CPU" });
-        compute.Items.Add(new ComboBoxItem { Tag = "gpu", Content = T("优先 GPU", "Prefer GPU") });
+        compute.Items.Add(new ComboBoxItem { Tag = "gpu", Content = "GPU" });
         compute.ToolTip = T("自动优先用 Vulkan GPU 生成译文。无可用 GPU 时使用 CPU。",
             "Automatic prefers Vulkan GPU for translation, with CPU fallback.");
         compute.SelectionChanged += (_, _) =>
@@ -301,16 +300,17 @@ internal sealed class TranslationWindow : Window
         originalSize.ItemsSource = translationSize.ItemsSource = TranslationOptions.FontSizes;
         originalSize.SelectionChanged += (_, _) => SaveFontSizes();
         translationSize.SelectionChanged += (_, _) => SaveFontSizes();
-        compute.Margin = new Thickness(0, 0, 6, 0);
         AutomationProperties.SetName(compute, T("推理设备", "Compute"));
         toolbar.Children.Add(compute);
-        AddPreference(T("原文", "Source"), T("原文字号", "Source size"), originalSize);
-        AddPreference(T("译文", "Target"), T("译文字号", "Translation size"), translationSize);
+        toolbar.Children.Add(ToolbarDivider());
+        AddPreference(T("原文", "Orig."), T("原文字号", "Source size"), originalSize);
+        AddPreference(T("译文", "Trans."), T("译文字号", "Translation size"), translationSize);
         toolbar.Children.Add(showSource);
         utility.Children.Add(export);
-        utility.Children.Add(settings);
         StyleToolbarIcon(clear, "\uE74D", T("清空当前字幕", "Clear current captions"));
+        clear.Margin = settings.Margin = new Thickness(4, 0, 0, 0);
         utility.Children.Add(clear);
+        utility.Children.Add(settings);
 
         var captionSurface = new Grid();
         captions.Margin = new Thickness(8);
@@ -327,11 +327,11 @@ internal sealed class TranslationWindow : Window
 
         void StyleToolbarIcon(Button button, string glyph, string label)
         {
-            button.Style = (Style)Resources["CaptionButton"];
+            button.Style = (Style)Resources["CaptionToolbarButton"];
             button.Content = glyph;
             button.FontFamily = new FontFamily("Segoe MDL2 Assets");
-            button.Width = 34;
-            button.Padding = new Thickness(0);
+            button.Width = ToolbarIconSize;
+            button.FontSize = 14;
             button.ToolTip = label;
             AutomationProperties.SetName(button, label);
         }
@@ -343,14 +343,15 @@ internal sealed class TranslationWindow : Window
             field.Children.Add(new Label
             {
                 Content = title, Target = picker, Foreground = Muted,
-                VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(0, 0, 5, 0)
+                VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(0, 0, 4, 0)
             });
             field.Children.Add(picker);
             toolbar.Children.Add(field);
         }
-        StyleToolbarIcon(fileNotice, "\uE8E5", T("更换音频文件", "Change audio file"));
-        fileNotice.Click += (_, _) => ChooseAudioFile();
-        actions.Children.Add(fileNotice);
+        Border ToolbarDivider() => new()
+        {
+            Width = 1, Height = 16, Background = Line, Margin = new Thickness(5, 0, 5, 0)
+        };
         AllowDrop = true;
         PreviewDragOver += (_, args) =>
         {
@@ -383,12 +384,12 @@ internal sealed class TranslationWindow : Window
             {
                 controlsHeight = titleBar.RenderSize.Height
                     + sessionBar.Height + sessionBar.Margin.Top + sessionBar.Margin.Bottom
-                    + toolbar.Height + toolbar.Margin.Top + toolbar.Margin.Bottom;
+                    + preferencesBar.Height + preferencesBar.Margin.Top + preferencesBar.Margin.Bottom;
             }
             double heightChange = visible ? controlsHeight : -controlsHeight;
             var bounds = WindowState == WindowState.Normal
                 ? new Rect(Left, Top, ActualWidth, ActualHeight) : RestoreBounds;
-            titleBar.Visibility = toolbar.Visibility = sessionBar.Visibility = visibility;
+            titleBar.Visibility = preferencesBar.Visibility = sessionBar.Visibility = visibility;
             chrome.CaptionHeight = visible ? titleHeight : 0;
             MinHeight = expandedMinimumHeight - (visible ? 0 : controlsHeight);
             Height = bounds.Height + heightChange;
@@ -563,6 +564,7 @@ internal sealed class TranslationWindow : Window
         changingSource = true;
         try
         {
+            importAudioOption.Content = file is null ? T("导入音频", "Import audio") : Path.GetFileName(file);
             audioSource.SelectedIndex = file is not null ? ImportSource : liveIndex ?? ((options.SystemAudio, options.Microphone) switch
             {
                 (true, true) => 2, (true, false) => 0, (false, true) => 1, _ => -1

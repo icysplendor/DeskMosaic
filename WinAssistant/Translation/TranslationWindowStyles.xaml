@@ -43,9 +43,16 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <Style TargetType="Button" x:Key="CaptionToolbarButton" BasedOn="{StaticResource CaptionButton}">
+        <Setter Property="Height" Value="28" />
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
     <Style TargetType="ComboBox" x:Key="CaptionPicker">
         <Setter Property="Foreground" Value="{DynamicResource CaptionText}" />
-        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="ItemContainerStyle">
             <Setter.Value>
                 <Style TargetType="ComboBoxItem">
@@ -85,14 +92,15 @@
                             </ToggleButton.Template>
                         </ToggleButton>
                         <Border x:Name="Chrome" IsHitTestVisible="False" Background="{DynamicResource CaptionSurface}"
-                                BorderBrush="{DynamicResource CaptionLine}" BorderThickness="1" CornerRadius="6" Padding="8,0">
+                                BorderBrush="{DynamicResource CaptionLine}" BorderThickness="1" CornerRadius="8" Padding="6,0">
                             <DockPanel>
                                 <Path DockPanel.Dock="Right" Data="M 1,1 L 5,5 L 9,1" Width="10" Height="6"
-                                      Margin="6,0,0,0" VerticalAlignment="Center"
+                                      Margin="4,0,0,0" VerticalAlignment="Center"
                                       Stroke="{DynamicResource CaptionMuted}" StrokeThickness="1.5"
                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
                                 <ContentPresenter Content="{TemplateBinding SelectionBoxItem}"
-                                    ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center" />
+                                    ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" VerticalAlignment="Center"
+                                    ClipToBounds="True" />
                             </DockPanel>
                         </Border>
                         <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}"

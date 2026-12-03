@@ -373,6 +373,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
 private struct TranslationWindowView: View {
     private static let rowHeight: CGFloat = 38
     private static let rowSpacing: CGFloat = 2
+    private static let toolbarControlHeight: CGFloat = 28
     static let controlsHeight = 2 * (rowHeight + rowSpacing)
 
     @ObservedObject var controller: TranslationWindowController
@@ -421,50 +422,50 @@ private struct TranslationWindowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Self.rowSpacing) {
             if controller.controlsVisible {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     dropdown(t("音源", "Audio source"), selection: audioSource, choices: [
                         (.system, t("电脑声音", "System audio")),
                         (.microphone, t("麦克风", "Microphone")),
                         (.both, t("电脑声＋麦克风", "System + mic")),
-                        (.file, t("导入音频", "Import audio"))
-                    ], placeholder: t("请选择", "Select"))
+                        (.file, controller.audioFile?.lastPathComponent ?? t("导入音频", "Import audio"))
+                    ], placeholder: t("请选择", "Select"), width: 112)
                     .disabled(controller.running)
-                    sessionOptions
-                    sessionActions.padding(.leading, 4)
                     fileControl
+                    toolbarDivider
+                    sessionOptions
+                    toolbarDivider
+                    sessionActions
                     sessionStatus
                         .frame(maxWidth: .infinity, alignment: .trailing)
-                    exportMenu
-                    Button { controller.openSettings() } label: {
-                        Label(t("设置", "Settings"), systemImage: "gearshape")
-                    }
-                    .help(t("录写与翻译设置", "Transcription and translation settings"))
-                    Button { confirmingClear = true } label: {
-                        Label(t("清屏", "Clear"), systemImage: "trash")
-                    }
-                    .help(t("清空当前字幕", "Clear current captions"))
-                    .disabled(controller.captions.isEmpty)
                 }
                 .controlSize(.small)
-                .labelStyle(.iconOnly)
                 .frame(height: Self.rowHeight)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     languageControls
-                    Divider().frame(height: 16)
+                    toolbarDivider
                     dropdown(t("推理设备", "Compute"), selection: settings.translationBinding(\.compute), choices: [
-                        ("auto", t("自动", "Automatic")), ("cpu", "CPU"), ("gpu", t("优先 GPU", "Prefer GPU"))
-                    ], placeholder: t("自动", "Automatic"))
+                        ("auto", t("自动", "Auto")), ("cpu", "CPU"), ("gpu", "GPU")
+                    ], placeholder: t("自动", "Auto"), width: 70)
+                    .help(t("推理设备 · GPU 不可用时使用 CPU", "Compute device · Falls back to CPU when GPU is unavailable"))
                     .disabled(controller.running)
-                    fontSizePicker(t("原文", "Source"), settings.translationBinding(\.sourceFontSize))
-                        .help(t("原文字号", "Source size"))
-                    fontSizePicker(t("译文", "Target"), settings.translationBinding(\.targetFontSize))
-                        .help(t("译文字号", "Translation size"))
+                    toolbarDivider
+                    fontSizePicker(t("原文", "Orig."), description: t("原文字号", "Source size"),
+                                   settings.translationBinding(\.sourceFontSize))
+                    fontSizePicker(t("译文", "Trans."), description: t("译文字号", "Translation size"),
+                                   settings.translationBinding(\.targetFontSize))
                     Toggle(t("显示原文", "Show source"), isOn: settings.translationBinding(\.showSource))
                         .help(t("译文定稿后继续显示原文", "Keep the source visible after the translation is final"))
                     Spacer(minLength: 0)
+                    exportMenu
+                    toolbarIcon("trash", t("清空当前字幕", "Clear current captions"),
+                                enabled: !controller.captions.isEmpty) { confirmingClear = true }
+                    toolbarIcon("gearshape", t("录写与翻译设置", "Transcription and translation settings")) {
+                        controller.openSettings()
+                    }
                 }
                 .controlSize(.small)
+                .font(.system(size: 12))
                 .frame(height: Self.rowHeight)
             }
             ScrollViewReader { reader in
@@ -544,16 +545,12 @@ private struct TranslationWindowView: View {
     }
 
     private var languageControls: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             languageDropdown(t("源语言", "Source language"), selection: $controller.sourceLanguage,
                              available: controller.sessionOptions.sessionSourceLanguages)
                 .disabled(controller.sessionOptions.sessionSourceLanguages.isEmpty)
-            Button { controller.swapLanguages() } label: {
-                Image(systemName: "arrow.left.arrow.right")
-            }
-            .accessibilityLabel(t("交换语言", "Swap languages"))
-            .help(t("交换语言", "Swap languages"))
-            .disabled(!controller.canSwapLanguages)
+            toolbarIcon("arrow.left.arrow.right", t("交换语言", "Swap languages"),
+                        enabled: controller.canSwapLanguages) { controller.swapLanguages() }
             languageDropdown(t("目标语言", "Target language"), selection: $controller.targetLanguage,
                              available: controller.sessionOptions.targetLanguages(for: controller.sourceLanguage))
                 .disabled(controller.transcribeOnly || controller.sessionOptions.availableTargetLanguages.isEmpty)
@@ -563,13 +560,37 @@ private struct TranslationWindowView: View {
 
     @ViewBuilder private var fileControl: some View {
         if let file = controller.audioFile {
-            Button { controller.chooseAudioFile() } label: {
-                Label(t("已选择 · ", "Selected · ") + file.lastPathComponent, systemImage: "waveform")
-                    .lineLimit(1)
+            toolbarIcon("waveform", t("更换音频文件", "Change audio file"), enabled: !controller.running) {
+                controller.chooseAudioFile()
             }
             .help(file.path + "\n" + t("点击更换音频文件", "Click to choose another audio file"))
-            .disabled(controller.running)
         }
+    }
+
+    private var toolbarDivider: some View {
+        Rectangle().fill(line).frame(width: 1, height: 16).padding(.horizontal, 2)
+            .accessibilityHidden(true)
+    }
+
+    private func toolbarIcon(_ symbol: String, _ title: String, enabled: Bool = true,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) { toolbarIconImage(symbol) }
+            .buttonStyle(DeskPlainButtonStyle())
+            .accessibilityLabel(title)
+            .help(title)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.45)
+    }
+
+    private func toolbarIconImage(_ symbol: String, tint: Color = .secondary, fill: Color = .clear,
+                                  border: Color? = nil) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: Self.toolbarControlHeight, height: Self.toolbarControlHeight)
+            .background(fill, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(border ?? line).allowsHitTesting(false))
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder private var sessionOptions: some View {
@@ -622,13 +643,10 @@ private struct TranslationWindowView: View {
                 if !active { updated.enableCorrection = true }
                 settings.setTranslationOptions(updated)
             } label: {
-                Image(systemName: unavailable ? "exclamationmark.circle" : active ? "checkmark.seal.fill" : "checkmark.seal")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(unavailable ? Color.orange : active ? accent : Color.secondary)
-                    .frame(width: 30, height: 23)
-                    .background(active ? accent.opacity(0.14) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? accent.opacity(0.35) : line))
-                    .contentShape(Rectangle())
+                toolbarIconImage(unavailable ? "exclamationmark.circle" : active ? "checkmark.seal.fill" : "checkmark.seal",
+                                 tint: unavailable ? .orange : active ? accent : .secondary,
+                                 fill: active ? accent.opacity(0.14) : .clear,
+                                 border: active ? accent.opacity(0.35) : line)
             }
             .buttonStyle(DeskPlainButtonStyle())
             .disabled(!mossReady || controller.running || controller.audioFile != nil)
@@ -671,8 +689,8 @@ private struct TranslationWindowView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .foregroundStyle(ink)
-                .frame(width: width, height: 28)
-                .background(fill, in: RoundedRectangle(cornerRadius: 7))
+                .frame(width: width, height: Self.toolbarControlHeight)
+                .background(fill, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
         }
         .buttonStyle(DeskPlainButtonStyle())
@@ -739,21 +757,24 @@ private struct TranslationWindowView: View {
                 .disabled(!controller.hasTranslations)
             }
         } label: {
-            Image(systemName: "square.and.arrow.down")
+            toolbarIconImage("square.and.arrow.down")
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .accessibilityLabel(t("导出全文", "Export transcript"))
         .help(t("导出全文", "Export transcript"))
         .fixedSize()
+        .frame(width: Self.toolbarControlHeight, height: Self.toolbarControlHeight)
         .disabled(!controller.hasFinalCaptions)
     }
 
     private func dropdown<Value: Hashable>(_ title: String, selection: Binding<Value>,
                                            choices: [(Value, String)], placeholder: String = "",
-                                           width: CGFloat? = nil) -> some View {
+                                           width: CGFloat) -> some View {
         let selectedIndex = choices.firstIndex { $0.0 == selection.wrappedValue }
         let current = selectedIndex.map { choices[$0].1 } ?? placeholder
-        return HStack(spacing: 6) {
-            Text(current).lineLimit(1).frame(maxWidth: width == nil ? nil : .infinity, alignment: .leading)
+        return HStack(spacing: 4) {
+            Text(current).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             Path { path in
                 path.move(to: CGPoint(x: 1, y: 1))
                 path.addLine(to: CGPoint(x: 5, y: 5))
@@ -763,11 +784,11 @@ private struct TranslationWindowView: View {
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             .frame(width: 10, height: 6)
         }
-        .padding(.horizontal, 8)
-        .frame(width: width, height: 22)
+        .padding(.horizontal, 6)
+        .frame(width: width, height: Self.toolbarControlHeight)
         .background(dark ? Color(red: 0.082, green: 0.125, blue: 0.2) : DeskPalette.iceWhite,
-                    in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(line).allowsHitTesting(false))
+                    in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line).allowsHitTesting(false))
         .accessibilityHidden(true)
         .overlay {
             // macOS can reduce a SwiftUI Menu label to text, losing custom drawing.
@@ -783,14 +804,16 @@ private struct TranslationWindowView: View {
     private func languageDropdown(_ title: String, selection: Binding<String>, available: [String]) -> some View {
         dropdown(title, selection: selection, choices: available.compactMap { id in
             translationLanguageLabel(id, english: settings.language == "en-US").map { (id, $0) }
-        }, placeholder: t("未配置模型", "No model"), width: 110)
+        }, placeholder: t("未配置模型", "No model"), width: 94)
     }
 
-    private func fontSizePicker(_ title: String, _ selection: Binding<Int>) -> some View {
+    private func fontSizePicker(_ title: String, description: String, _ selection: Binding<Int>) -> some View {
         HStack(spacing: 4) {
-            Text(title)
-            dropdown(title, selection: selection, choices: TranslationOptions.fontSizes.map { ($0, String($0)) })
+            Text(title).foregroundStyle(.secondary)
+            dropdown(description, selection: selection,
+                     choices: TranslationOptions.fontSizes.map { ($0, String($0)) }, width: 44)
         }
+        .help(description)
     }
 
     private func captionReviewLabel(_ review: CaptionReview) -> String {
