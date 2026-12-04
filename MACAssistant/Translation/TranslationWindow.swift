@@ -820,7 +820,7 @@ private struct TranslationWindowView: View {
         switch review {
         case .pending: t("复核中", "Reviewing")
         case .kept: t("已复核 · 保留原文", "Reviewed · Original kept")
-        case .mossReviewed: t("MOSS 已复核", "Reviewed by MOSS")
+        case .mossReviewed: t("已复核", "Reviewed")
         case .revised: t("已修正", "Revised")
         case .disabled: t("未复核 · 功能已关闭", "Not reviewed · Disabled")
         case .modelMissing: t("未复核 · 缺少所选复核模型", "Not reviewed · Selected review model missing")

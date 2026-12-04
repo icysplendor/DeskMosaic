@@ -885,7 +885,7 @@ internal sealed class TranslationWindow : Window
             CaptionReview.Pending => T("复核中", "Reviewing"),
             CaptionReview.Kept => T("已复核 · 保留原文", "Reviewed · Original kept"),
             CaptionReview.Revised => T("已修正", "Revised"),
-            CaptionReview.MossReviewed => T("MOSS 已复核", "Reviewed by MOSS"),
+            CaptionReview.MossReviewed => T("已复核", "Reviewed"),
             CaptionReview.Disabled => T("未复核 · 功能已关闭", "Not reviewed · Disabled"),
             CaptionReview.ModelMissing => T("未复核 · 缺少所选复核模型", "Not reviewed · Selected review model missing"),
             CaptionReview.LanguageUnsupported => T("未复核 · 源语言不支持", "Not reviewed · Unsupported source language"),
