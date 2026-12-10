@@ -57,6 +57,10 @@ final class ScreenshotManager {
         )
         captureSession.onCancel = { [weak self] in self?.closeCapture() }
         captureSession.onSave = { [weak self] in self?.closeCapture() }
+        captureSession.onOCR = { [weak self] png in
+            self?.closeCapture()
+            ScreenshotOCRWindow.show(png: png, english: SettingsManager.shared.language == "en-US")
+        }
         captureSession.onRecordingStarted = { [weak self] in
             guard let self else { return }
             self.releaseScreenshotCursor()
@@ -444,6 +448,7 @@ private final class ScreenshotSession {
     private let recordingSettings: RegionRecordingSettings
 
     var onFinish: ((NSImage) -> Void)?
+    var onOCR: ((Data) -> Void)?
     var onSave: (() -> Void)?
     var onCancel: (() -> Void)?
     var onRecordingStarted: (() -> Void)?
@@ -1107,6 +1112,14 @@ private final class ScreenshotSession {
         onFinish?(image)
     }
 
+    private func recognizeSelection() {
+        guard !locksSelection,
+              let image = renderedSelection(),
+              let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
+              let png = bitmap.representation(using: .png, properties: [:]) else { return }
+        onOCR?(png)
+    }
+
     private func save() {
         guard !locksSelection else { return }
         guard
@@ -1635,10 +1648,10 @@ private final class ScreenshotSession {
 
     private var toolbarTitles: [String] {
         if englishToolbar {
-            let actions = recording == nil ? [isStartingRecording ? "Starting" : "Record", "Done"] : ["Finish", "Interact", "Stop"]
+            let actions = recording == nil ? [isStartingRecording ? "Starting" : "Record", "Done", "OCR"] : ["Finish", "Interact", "Stop"]
             return ["Rect", "Arrow", "Pen", "Text ▾", "Mosaic ▾", "", "", "Pixels", "Undo", "Save"] + actions
         }
-        let actions = recording == nil ? [isStartingRecording ? "启动中" : "录屏", "完成"] : ["完成", "操作桌面", "停止"]
+        let actions = recording == nil ? [isStartingRecording ? "启动中" : "录屏", "完成", "OCR"] : ["完成", "操作桌面", "停止"]
         return ["矩形", "箭头", "画笔", "文字 ▾", "马赛克 ▾", "", "", "像素", "撤销", "保存"] + actions
     }
 
@@ -1667,6 +1680,7 @@ private final class ScreenshotSession {
     }
 
     private var desktopButtonIndex: Int { saveButtonIndex + 2 }
+    private var ocrButtonIndex: Int { saveButtonIndex + 3 }
     private var recordButtonIndex: Int { saveButtonIndex + (recording == nil ? 1 : 3) }
 
     private func toolbarButtonWidth(index: Int) -> CGFloat {
@@ -1852,6 +1866,8 @@ private final class ScreenshotSession {
                 finish()
             } else if index == recordButtonIndex {
                 if locksSelection { cancel() } else { startRecording() }
+            } else if recording == nil && index == ocrButtonIndex {
+                recognizeSelection()
             } else if index == desktopButtonIndex {
                 activeTool = nil
                 showsMoreColors = false

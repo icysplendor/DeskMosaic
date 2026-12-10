@@ -22,8 +22,9 @@ bash scripts/fetch-translation-runtimes.sh windows "$cache/translation-windows"
 cp "$cache/translation-windows/"* build/translation-windows/
 bash scripts/bundle-windows-streaming-runtime.sh "$work/build/translation-windows"
 bash scripts/build-recording-encoder.sh windows build/recording-windows "$cache/encoder"
+bash scripts/prepare-screenshot-ocr.sh "$work/build/screenshot-ocr" "$cache/screenshot-ocr"
 dotnet publish WinAssistant/WinAssistant.csproj -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
-  -p:RequireBundledTranslation=true -p:RequireBundledRecordingEncoder=true -o "$work/publish"
+  -p:RequireBundledTranslation=true -p:RequireBundledRecordingEncoder=true -p:RequireBundledScreenshotOcr=true -o "$work/publish"
 install -m 755 "$work/publish/DeskMosaic.exe" "$output/DeskMosaic.exe"
 cp build/recording-windows/recording-encoder-source.zip "$output/recording-encoder-source-windows.zip"

@@ -79,6 +79,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      - name: Set up Node.js for screenshot OCR
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Build arm64 Release application
         run: |
           xcodebuild \
@@ -91,6 +96,7 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             clean build
+          bash scripts/prepare-screenshot-ocr.sh "build-release/Build/Products/Release/DeskMosaic.app/Contents/Resources/ScreenshotOCR"
 
       - name: Build macOS recording encoder
         run: |
@@ -253,6 +259,15 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Set up Node.js for screenshot OCR
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Prepare screenshot OCR resources
+        shell: bash
+        run: bash scripts/prepare-screenshot-ocr.sh
+
       - name: Restore Windows project
         run: dotnet restore WinAssistant/WinAssistant.csproj
 
@@ -330,6 +345,7 @@ jobs:
             -p:PublishSingleFile=true `
             -p:RequireBundledTranslation=true `
             -p:RequireBundledRecordingEncoder=true `
+            -p:RequireBundledScreenshotOcr=true `
             -p:IncludeNativeLibrariesForSelfExtract=true `
             --output publish-windows
           New-Item -ItemType Directory -Force -Path release | Out-Null

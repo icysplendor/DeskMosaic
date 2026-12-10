@@ -20,6 +20,7 @@
 		10000000000000000000000B /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000000B /* Assets.xcassets */; };
 		10000000000000000000000D /* ScrollSourceClassifierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000010 /* ScrollSourceClassifierTests.swift */; };
 		10000000000000000000000E /* ShortcutManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000012 /* ShortcutManager.swift */; };
+		10000000000000000000004C /* ScreenshotOCRWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20000000000000000000004C /* ScreenshotOCRWindow.swift */; };
 		10000000000000000000000F /* ScreenshotManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000013 /* ScreenshotManager.swift */; };
 		100000000000000000000080 /* RegionRecording.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000080 /* RegionRecording.swift */; };
 		100000000000000000000010 /* PersistentConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000014 /* PersistentConfiguration.swift */; };
@@ -58,6 +59,7 @@
 		200000000000000000000010 /* ScrollSourceClassifierTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollSourceClassifierTests.swift; sourceTree = "<group>"; };
 		200000000000000000000011 /* MACAssistantTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MACAssistantTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000012 /* ShortcutManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutManager.swift; sourceTree = "<group>"; };
+		20000000000000000000004C /* ScreenshotOCRWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotOCRWindow.swift; sourceTree = "<group>"; };
 		200000000000000000000013 /* ScreenshotManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotManager.swift; sourceTree = "<group>"; };
 		200000000000000000000080 /* RegionRecording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionRecording.swift; sourceTree = "<group>"; };
 		200000000000000000000014 /* PersistentConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistentConfiguration.swift; sourceTree = "<group>"; };
@@ -211,6 +213,7 @@
 			isa = PBXGroup;
 			children = (
 				200000000000000000000013 /* ScreenshotManager.swift */,
+				20000000000000000000004C /* ScreenshotOCRWindow.swift */,
 				200000000000000000000080 /* RegionRecording.swift */,
 			);
 			path = Screenshot;
@@ -363,6 +366,7 @@
 				10000000000000000000000A /* SettingsView.swift in Sources */,
 				10000000000000000000000E /* ShortcutManager.swift in Sources */,
 				10000000000000000000000F /* ScreenshotManager.swift in Sources */,
+				10000000000000000000004C /* ScreenshotOCRWindow.swift in Sources */,
 				100000000000000000000080 /* RegionRecording.swift in Sources */,
 				100000000000000000000010 /* PersistentConfiguration.swift in Sources */,
 				100000000000000000000011 /* AudioManager.swift in Sources */,

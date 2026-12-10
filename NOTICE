@@ -19,3 +19,11 @@ recording-encoder-source-macos.zip or recording-encoder-source-windows.zip.
 Bundled speech and translation runtime license notices ship with those
 runtimes. The offline notebook editor's vendored licenses are in
 Notebook/NotebookWeb/vendor/vditor and its distribution subdirectories.
+
+## Screenshot OCR
+
+The desktop packages include PP-OCRv6 Small OCR models and the PaddleOCR.js
+SDK from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), under
+Apache-2.0. OCR also uses ONNX Runtime Web, OpenCV.js and markdown-it.
+Dependency licenses are included in the ScreenshotOCR resources of the
+desktop packages.

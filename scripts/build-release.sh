@@ -15,6 +15,7 @@ xcodebuild \
   ONLY_ACTIVE_ARCH=NO \
   clean build
 
+bash "${project_root}/scripts/prepare-screenshot-ocr.sh" "${app_path}/Contents/Resources/ScreenshotOCR"
 encoder_dir="${build_root}/recording-macos"
 bash "${project_root}/scripts/build-recording-encoder.sh" macos "${encoder_dir}"
 bash "${project_root}/scripts/bundle-macos-recording-encoder.sh" "${app_path}" - "${encoder_dir}"

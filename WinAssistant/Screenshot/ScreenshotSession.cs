@@ -31,9 +31,10 @@ internal sealed class ScreenshotSession : IDisposable
     private const int CaptureRecordButtonIndex = 10;
     private const int DesktopButtonIndex = 11;
     private const int RecordingStopButtonIndex = 12;
+    private const int OcrButtonIndex = 12;
     private int FinishButtonIndex => recording is null ? DesktopButtonIndex : CaptureRecordButtonIndex;
     private int RecordButtonIndex => recording is null ? CaptureRecordButtonIndex : RecordingStopButtonIndex;
-    private int ToolbarButtonCount => (recording is null ? DesktopButtonIndex : RecordingStopButtonIndex) + 1;
+    private int ToolbarButtonCount => (recording is null ? OcrButtonIndex : RecordingStopButtonIndex) + 1;
 
     private readonly IReadOnlyList<CapturedMonitor> monitors;
     private readonly IReadOnlyList<WindowCandidate> windowCandidates;
@@ -1394,6 +1395,9 @@ internal sealed class ScreenshotSession : IDisposable
                     activeTool = null;
                     showsMoreColors = false;
                     break;
+                case OcrButtonIndex when recording is null:
+                    RecognizeSelection();
+                    break;
                 case RecordingStopButtonIndex:
                     EndRecording();
                     break;
@@ -1458,6 +1462,7 @@ internal sealed class ScreenshotSession : IDisposable
             DesktopButtonIndex when recording is null => englishToolbar ? "Done" : "完成",
             CaptureRecordButtonIndex => englishToolbar ? "Finish" : "完成",
             DesktopButtonIndex => englishToolbar ? "Interact" : "操作桌面",
+            OcrButtonIndex when recording is null => "OCR",
             RecordingStopButtonIndex => englishToolbar ? "Stop" : "停止",
             _ => ""
         };
@@ -1759,6 +1764,17 @@ internal sealed class ScreenshotSession : IDisposable
                 MessageBoxImage.Error);
             RestoreOverlays();
         }
+    }
+
+    private void RecognizeSelection()
+    {
+        if (recording is not null) return;
+        using var output = CreateEditedBitmap();
+        if (output is null) return;
+        using var png = new System.IO.MemoryStream();
+        output.Save(png, DrawingImaging.ImageFormat.Png);
+        Close();
+        ScreenshotOcrWindow.Open(png.ToArray(), englishToolbar);
     }
 
     private void Finish()

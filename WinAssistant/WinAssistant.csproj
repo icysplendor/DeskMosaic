@@ -19,12 +19,14 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <PublishTrimmed>false</PublishTrimmed>
+    <ScreenshotOcrDir>$(MSBuildProjectDirectory)/../build/screenshot-ocr</ScreenshotOcrDir>
     <RecordingEncoderDir>$(MSBuildProjectDirectory)/../build/recording-windows</RecordingEncoderDir>
     <TranslationRuntimeDir>$(MSBuildProjectDirectory)/../build/translation-windows</TranslationRuntimeDir>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+    <EmbeddedResource Include="$(ScreenshotOcrDir)/**/*" LogicalName="ScreenshotOCR/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\Notebook\NotebookWeb\**\*" LogicalName="NotebookWeb/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
@@ -54,6 +56,10 @@
                       Condition="Exists('$(RecordingEncoderDir)/ffmpeg-license.txt')"
                       LogicalName="RecordingEncoder/ffmpeg-license.txt" />
   </ItemGroup>
+  <Target Name="VerifyScreenshotOcr" BeforeTargets="PrepareForBuild" Condition="'$(RequireBundledScreenshotOcr)' == 'true'">
+    <Error Condition="!Exists('$(ScreenshotOcrDir)/result.js') Or !Exists('$(ScreenshotOcrDir)/det.tar') Or !Exists('$(ScreenshotOcrDir)/rec.tar')"
+           Text="Missing screenshot OCR resources. Run scripts/prepare-screenshot-ocr.sh." />
+  </Target>
   <Target Name="VerifyRecordingEncoder" BeforeTargets="PrepareForBuild" Condition="'$(RequireBundledRecordingEncoder)' == 'true'">
     <Error Condition="!Exists('$(RecordingEncoderDir)/ffmpeg.exe') Or !Exists('$(RecordingEncoderDir)/ffmpeg-license.txt')"
            Text="Missing recording encoder. Run scripts/build-recording-encoder.sh windows build/recording-windows." />

@@ -18,6 +18,7 @@ cd "$project"
 xcodebuild -quiet -project MACAssistant.xcodeproj -scheme MACAssistant -configuration Release \
   -derivedDataPath "$output/derived" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
 app="$output/derived/Build/Products/Release/DeskMosaic.app"
+bash scripts/prepare-screenshot-ocr.sh "$app/Contents/Resources/ScreenshotOCR" "$output/ocr-cache"
 export DESKMOSAIC_MAC_LOCAL_SIGNING=1
 bash scripts/build-recording-encoder.sh macos "$output/encoder"
 bash scripts/bundle-macos-translation-runtimes.sh "$app" "$identity"

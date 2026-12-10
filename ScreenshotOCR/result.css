@@ -1,0 +1,31 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.6 system-ui, sans-serif;
+  color: CanvasText;
+  background: Canvas;
+}
+body { margin: 0; }
+header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+  padding: 8px 20px;
+  border-bottom: 1px solid color-mix(in srgb, CanvasText 18%, Canvas);
+  background: Canvas;
+}
+button {
+  flex: none;
+  border: 1px solid color-mix(in srgb, CanvasText 25%, Canvas);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+main { margin: 0 auto; max-width: 78ch; padding: 12px 20px 24px; overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; }
+th, td { padding: 4px 8px; border: 1px solid GrayText; }
+table { border-collapse: collapse; }
