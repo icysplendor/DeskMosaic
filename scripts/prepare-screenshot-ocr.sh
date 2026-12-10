@@ -47,7 +47,7 @@ fetch_checked() {
     local url="$1" filename="$2" hash="$3"
     local cached="$cache/$filename"
     if ! check_hash "$hash" "$cached"; then
-        curl --fail --location --retry 2 "$url" -o "$work/$filename"
+        curl --fail --location --retry 1 --connect-timeout 10 --max-time 90 "$url" -o "$work/$filename" || return 1
         if ! check_hash "$hash" "$work/$filename"; then
             printf 'Checksum mismatch for %s\n' "$url" >&2
             return 1
@@ -57,14 +57,33 @@ fetch_checked() {
 }
 
 fetch_model() {
-    local part="$1" hash="$2"
-    local base=https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0
-    fetch_checked "$base/PP-OCRv6_small_${part}_onnx_infer.tar" "$part.tar" "$hash"
-    cp "$cache/$part.tar" "resources/$part.tar"
+    local part="$1" archive_hash="$2" onnx_hash="$3" config_hash="$4"
+    local model="PP-OCRv6_small_${part}_onnx"
+    local archive="$part.tar"
+    local hf="https://huggingface.co/PaddlePaddle/$model/resolve/main"
+    local bos=https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0
+    if check_hash "$archive_hash" "$cache/$archive"; then
+        cp "$cache/$archive" "resources/$archive"
+    # GitHub's runners can be denied by the Paddle BOS endpoint. The official
+    # Hugging Face export contains the same model and config as the BOS tarball.
+    elif fetch_checked "$hf/inference.onnx?download=true" "$part-inference.onnx" "$onnx_hash" &&
+         fetch_checked "$hf/inference.yml?download=true" "$part-inference.yml" "$config_hash"; then
+        mkdir "$work/$model"
+        cp "$cache/$part-inference.onnx" "$work/$model/inference.onnx"
+        cp "$cache/$part-inference.yml" "$work/$model/inference.yml"
+        COPYFILE_DISABLE=1 tar -cf "$work/resources/$archive" -C "$work/$model" inference.onnx inference.yml
+    else
+        fetch_checked "$bos/${model}_infer.tar" "$archive" "$archive_hash"
+        cp "$cache/$archive" "resources/$archive"
+    fi
 }
 
-fetch_model det d218f6fbf0f1c23d2161bd6ac7f5eaa6104fa89955c09290497e31008e2618e4
-fetch_model rec d267ab077a44a0eedb1ea8f8c542d263f211de8e9d7a029bf9fcfff7e5a88fb1
+fetch_model det d218f6fbf0f1c23d2161bd6ac7f5eaa6104fa89955c09290497e31008e2618e4 \
+    d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e \
+    193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516
+fetch_model rec d267ab077a44a0eedb1ea8f8c542d263f211de8e9d7a029bf9fcfff7e5a88fb1 \
+    5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634 \
+    ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1
 paddle=https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/0006f7874c334ce9c0f497d8b6cce9cdc0b7363d
 ort=https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.3
 fetch_checked "$paddle/LICENSE" paddleocr-LICENSE.txt 3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e
