@@ -823,6 +823,10 @@ internal sealed partial class SettingsWindow : Window
         var action = OverviewButton(T("开始框选截图", "Select region to capture"), captureAction, primary: true);
         DockPanel.SetDock(action, Dock.Right);
         bar.Children.Add(action);
+        var ocrModels = OverviewButton(T("OCR 模型", "OCR models"),
+            () => Screenshot.ScreenshotOcrWindow.Open(null, IsEnglish));
+        DockPanel.SetDock(ocrModels, Dock.Right);
+        bar.Children.Add(ocrModels);
         var choices = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var recording in new[] { false, true })
         {

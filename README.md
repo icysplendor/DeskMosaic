@@ -45,8 +45,19 @@ DeskMosaic 把实时字幕、截图录屏、Markdown 笔记和音频切换放在
 截图设置分为「截图标注」和「录屏文件」。框选后，浮条从左到右依次提供标注工具、颜色和粗细、尺寸与撤销、保存、录屏、完成和 OCR。录屏中可以切换「操作桌面」继续使用其他应用，点「停止」后可打开视频或定位到文件夹。
 
 - **截图**可跨显示器拖框，也可悬停选窗、输入精确像素尺寸。选区内支持画笔、矩形、箭头、文字和马赛克。标注可移动、撤销。工具栏的「完成」将截图复制到剪贴板，左侧相邻的「录屏」开始录制选区。「保存」可导出 PNG。
-- **OCR** 在框选后点击工具栏的「OCR」。弹窗用 Markdown 预览识别结果，并可复制 Markdown。应用使用内置 PP-OCRv6 Small，只在点击时加载，识别在本机进行。OCR 读取和 PNG 导出相同的选区画面，适合提取文字，也能呈现图上已有的 Markdown 标记。
+- **OCR** 在框选后点击工具栏的「OCR」。弹窗用 Markdown 预览识别结果，并可复制 Markdown。应用使用 PP-OCRv6 Small。模型单独安装，安装后在本机离线识别。OCR 读取和 PNG 导出相同的选区画面，适合提取文字，也能呈现图上已有的 Markdown 标记。
 - **录屏**从截图选区开始。选区固定后，仍可操作桌面，随时切换到绘图工具给视频加标注。停止后生成 H.264 MP4。可在截图设置里调分辨率、帧率、码率、缓存和保存位置。区域录屏只录画面和标注，录声音可用「录写／翻译」里的 WAV 功能。
+
+### 下载截图 OCR 模型
+
+在「设置 → 截图 → OCR 模型」点击「下载模型」。首次点截图工具栏里的「OCR」也会显示安装入口。检测和识别模型合计约 31 MB。应用优先使用百度飞桨国内源，网络错误、超时或校验失败时会尝试备用镜像。
+
+手动安装时下载下表中的两个 `.tar` 文件，在同一窗口点击「导入模型文件」并选择它们。保留原始压缩包。应用会校验文件大小和 SHA-256，再复制到应用数据目录。
+
+| 模型 | 百度飞桨国内源 | 备用镜像 |
+| --- | --- | --- |
+| PP-OCRv6 Small 文字检测 | [下载检测包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_det_onnx_infer.tar) | [Hugging Face 镜像](https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_det_onnx_infer.tar?download=true) |
+| PP-OCRv6 Small 文字识别 | [下载识别包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_onnx_infer.tar) | [Hugging Face 镜像](https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_rec_onnx_infer.tar?download=true) |
 
 ## 笔记本
 
@@ -68,7 +79,7 @@ macOS 还可以切换显示器分辨率和刷新率，单独设置外接鼠标�
 
 - **macOS** 用 Xcode 打开 `MACAssistant.xcodeproj`，运行 `MACAssistant` scheme。Apple Silicon 上可用 [构建脚本](scripts/build-release.sh) 生成包含运行库的 DMG。
 - **Windows** 用 .NET 8 SDK 构建 `WinAssistant/WinAssistant.csproj`。完整打包步骤可参考 [GitHub Actions 工作流](.github/workflows/build.yml)。
-- **截图 OCR 构建资源** 用 Node.js 和 npm 运行 [资源准备脚本](scripts/prepare-screenshot-ocr.sh)。完整打包会自动准备这些资源。手动从 Xcode 调试时，把生成的 `build/screenshot-ocr` 内容放进应用包的 `Contents/Resources/ScreenshotOCR`。
+- **截图 OCR 构建资源** 用 Node.js 和 npm 运行 [资源准备脚本](scripts/prepare-screenshot-ocr.sh)。完整打包会自动准备推理运行库和预览页面，模型由用户安装。手动从 Xcode 调试时，把生成的 `build/screenshot-ocr` 内容放进应用包的 `Contents/Resources/ScreenshotOCR`。
 - **GitHub Actions** 从 `Build and Release → Run workflow` 手动运行，可勾选一个或两个平台。只构建时可从 Actions 下载产物，勾选创建 Release 后会发布所选平台的安装包。
 - 平台差异、配置和数据行为见 [功能规范](spec.md)。
 

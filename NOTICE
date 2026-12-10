@@ -22,8 +22,9 @@ Notebook/NotebookWeb/vendor/vditor and its distribution subdirectories.
 
 ## Screenshot OCR
 
-The desktop packages include PP-OCRv6 Small OCR models and the PaddleOCR.js
-SDK from [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), under
-Apache-2.0. OCR also uses ONNX Runtime Web, OpenCV.js and markdown-it.
+The desktop packages include the PaddleOCR.js SDK from
+[PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), under Apache-2.0.
+The PP-OCRv6 Small models are separately downloaded under Apache-2.0.
+OCR also uses ONNX Runtime Web, OpenCV.js and markdown-it.
 Dependency licenses are included in the ScreenshotOCR resources of the
 desktop packages.

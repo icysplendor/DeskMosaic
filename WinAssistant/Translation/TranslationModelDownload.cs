@@ -52,12 +52,13 @@ internal sealed record TranslationModelDownload(string Url, string FileName, lon
     private static readonly HttpClient Client = new() { Timeout = Timeout.InfiniteTimeSpan };
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(60);
 
-    internal async Task<string> DownloadAsync(IProgress<int> progress)
+    internal async Task<string> DownloadAsync(IProgress<int>? progress, string? modelDirectory = null,
+        CancellationToken cancellationToken = default)
     {
-        var directory = ModelDirectory;
+        var directory = modelDirectory ?? ModelDirectory;
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, FileName);
-        if (await IsVerifiedAsync(path).ConfigureAwait(false)) return path;
+        if (await IsVerifiedAsync(path, cancellationToken).ConfigureAwait(false)) return path;
 
         var temporary = $"{path}.{Guid.NewGuid():N}.part";
         try
@@ -66,12 +67,14 @@ internal sealed record TranslationModelDownload(string Url, string FileName, lon
             {
                 await DownloadFromAsync(MirrorUrl).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is HttpRequestException or HttpIOException or OperationCanceledException or InvalidDataException)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested &&
+                error is (HttpRequestException or HttpIOException or OperationCanceledException or InvalidDataException))
             {
                 File.Delete(temporary);
-                progress.Report(0);
+                progress?.Report(0);
                 await DownloadFromAsync(new Uri(Url)).ConfigureAwait(false);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporary, path, overwrite: true);
             return path;
         }
@@ -82,7 +85,8 @@ internal sealed record TranslationModelDownload(string Url, string FileName, lon
 
         async Task DownloadFromAsync(Uri source)
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromHours(1));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromHours(1));
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
             var token = idle.Token;
             idle.CancelAfter(NetworkTimeout);
@@ -107,7 +111,7 @@ internal sealed record TranslationModelDownload(string Url, string FileName, lon
                     if (total > Size) throw new InvalidDataException("Unexpected model size.");
                     await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
                     var percent = (int)(total * 100 / Size);
-                    if (percent != shown) progress.Report(shown = percent);
+                    if (percent != shown) progress?.Report(shown = percent);
                 }
             }
             if (!await IsVerifiedAsync(temporary, deadline.Token).ConfigureAwait(false))

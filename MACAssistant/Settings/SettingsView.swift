@@ -470,6 +470,9 @@ struct SettingsView: View {
                     Text(t("录屏文件", "Recording files")).tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 280)
                 Spacer()
+                Button(t("OCR 模型", "OCR models")) {
+                    ScreenshotOCRWindow.show(english: settings.language == "en-US")
+                }
                 Button(t("开始框选截图", "Select region to capture")) { ScreenshotManager.shared.startCapture() }
                     .buttonStyle(WaccPrimaryButtonStyle(accent: accent))
             }

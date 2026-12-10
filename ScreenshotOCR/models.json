@@ -1,0 +1,18 @@
+[
+  {
+    "asset": "det.tar",
+    "name": "PP-OCRv6_small_det_onnx_infer.tar",
+    "size": 9891840,
+    "sha256": "d218f6fbf0f1c23d2161bd6ac7f5eaa6104fa89955c09290497e31008e2618e4",
+    "preferredURL": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_det_onnx_infer.tar",
+    "fallbackURL": "https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_det_onnx_infer.tar?download=true"
+  },
+  {
+    "asset": "rec.tar",
+    "name": "PP-OCRv6_small_rec_onnx_infer.tar",
+    "size": 21319680,
+    "sha256": "d267ab077a44a0eedb1ea8f8c542d263f211de8e9d7a029bf9fcfff7e5a88fb1",
+    "preferredURL": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_onnx_infer.tar",
+    "fallbackURL": "https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_rec_onnx_infer.tar?download=true"
+  }
+]

@@ -242,9 +242,9 @@ struct TranslationModelDownload: Sendable {
         return downloaded
     }
 
-    fileprivate func install() async throws -> String {
+    func install(in modelDirectory: URL? = nil) async throws -> String {
         let files = FileManager.default
-        let directory = try Self.modelDirectory()
+        let directory = try modelDirectory ?? Self.modelDirectory()
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
         let destination = directory.appendingPathComponent(name)
         if try isVerified(destination) { return destination.path }
@@ -265,6 +265,7 @@ struct TranslationModelDownload: Sendable {
             try Task.checkCancellation()
             try await download(from: url)
         }
+        try Task.checkCancellation()
         if files.fileExists(atPath: destination.path) {
             _ = try files.replaceItemAt(destination, withItemAt: staging)
         } else {

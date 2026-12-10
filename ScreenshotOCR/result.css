@@ -29,3 +29,5 @@ main { margin: 0 auto; max-width: 78ch; padding: 12px 20px 24px; overflow-wrap: 
 pre { white-space: pre-wrap; }
 th, td { padding: 4px 8px; border: 1px solid GrayText; }
 table { border-collapse: collapse; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+button:disabled { cursor: default; }

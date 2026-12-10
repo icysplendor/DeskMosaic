@@ -1,5 +1,6 @@
 import AppKit
 import Network
+import UniformTypeIdentifiers
 import WebKit
 
 @MainActor
@@ -8,11 +9,13 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private let browser: WKWebView
     private let server: ScreenshotOCRAssets
     private let english: Bool
+    private let models: ScreenshotOCRModels
+    private var modelWork: Task<Void, Never>?
     private var image: Data?
     private var page: URL?
     private var failed = false
 
-    static func show(png: Data, english: Bool) {
+    static func show(png: Data? = nil, english: Bool) {
         do {
             guard let folder = Bundle.main.url(forResource: "ScreenshotOCR", withExtension: nil) else {
                 throw CocoaError(.fileNoSuchFile)
@@ -32,10 +35,12 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         }
     }
 
-    private init(png: Data, assets: URL, english: Bool) throws {
+    private init(png: Data?, assets: URL, english: Bool) throws {
         image = png
         self.english = english
-        server = try ScreenshotOCRAssets(folder: assets)
+        let catalog = try ScreenshotOCRModels(folder: assets)
+        models = catalog
+        server = try ScreenshotOCRAssets(folder: assets, modelFiles: catalog.modelFiles)
         browser = WKWebView(frame: .zero)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 480),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -66,21 +71,74 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url == page,
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
-        if action == "ready", let image {
-            self.image = nil
-            browser.callAsyncJavaScript(
-                "window.runScreenshotOCR(png, english)",
-                arguments: ["png": image.base64EncodedString(), "english": english],
-                in: nil, in: .page
-            ) { [weak self] result in
-                if case .failure = result { self?.showLoadError() }
+        switch action {
+        case "ready":
+            withModels { try await self.showModelState() }
+        case "download":
+            withModels {
+                self.showModelState("downloading")
+                try await self.models.download()
+                try await self.showModelState()
             }
-        } else if action == "copy", let text = body["text"] as? String {
+        case "import":
+            withModels {
+                guard let window = self.window else { return }
+                let panel = NSOpenPanel()
+                panel.allowedContentTypes = [UTType(filenameExtension: "tar") ?? .archive]
+                panel.allowsMultipleSelection = true
+                guard await panel.beginSheetModal(for: window) == .OK else { return }
+                try Task.checkCancellation()
+                self.showModelState("importing")
+                try await self.models.importFiles(panel.urls)
+                try await self.showModelState()
+            }
+        case "source":
+            if let asset = body["asset"] as? String, let url = models.sourceURL(for: asset) {
+                NSWorkspace.shared.open(url)
+            }
+        case "copy":
+            guard let text = body["text"] as? String else { return }
             let clipboard = NSPasteboard.general
             clipboard.clearContents()
             let copied = clipboard.setString(text, forType: .string)
             browser.evaluateJavaScript("window.ocrCopyResult(\(copied))")
+        default: break
         }
+    }
+
+    private func withModels(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard modelWork == nil else { return }
+        modelWork = Task {
+            defer { modelWork = nil }
+            do {
+                try await operation()
+            } catch {
+                if !Task.isCancelled { showModelState("failed", detail: error.localizedDescription) }
+            }
+        }
+    }
+
+    private func showModelState() async throws {
+        let installed = try await models.isInstalled()
+        try Task.checkCancellation()
+        guard installed else { showModelState("missing"); return }
+        guard let image else { showModelState("installed"); return }
+        self.image = nil
+        browser.callAsyncJavaScript(
+            "window.runScreenshotOCR(png, english)",
+            arguments: ["png": image.base64EncodedString(), "english": english],
+            in: nil, in: .page
+        ) { [weak self] result in
+            if case .failure = result { self?.showLoadError() }
+        }
+    }
+
+    private func showModelState(_ state: String, detail: String = "") {
+        browser.callAsyncJavaScript(
+            "window.ocrModelState(state, english, detail)",
+            arguments: ["state": state, "english": english, "detail": detail],
+            in: nil, in: .page, completionHandler: nil
+        )
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -109,6 +167,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     }
 
     func windowWillClose(_ notification: Notification) {
+        modelWork?.cancel()
         browser.stopLoading()
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "ocr")
         server.stop()
@@ -117,17 +176,87 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     }
 }
 
+private actor ScreenshotOCRModels {
+    private struct Archive: Decodable, Sendable {
+        let asset: String
+        let name: String
+        let size: UInt64
+        let sha256: String
+        let preferredURL: URL
+        let fallbackURL: URL
+
+        var download: TranslationModelDownload {
+            TranslationModelDownload(url: fallbackURL, name: name, size: size, sha256: sha256, preferredURL: preferredURL)
+        }
+    }
+
+    private let directory: URL
+    private let archives: [Archive]
+    let modelFiles: [String: URL]
+
+    init(folder: URL) throws {
+        let directory = try TranslationModelDownload.modelDirectory().appendingPathComponent("ScreenshotOCR", isDirectory: true)
+        let archives = try JSONDecoder().decode([Archive].self,
+                                                from: Data(contentsOf: folder.appendingPathComponent("models.json")))
+        self.directory = directory
+        self.archives = archives
+        modelFiles = Dictionary(uniqueKeysWithValues: archives.map { ($0.asset, directory.appendingPathComponent($0.name)) })
+    }
+
+    nonisolated func sourceURL(for asset: String) -> URL? {
+        archives.first { $0.asset == asset }?.preferredURL
+    }
+
+    func isInstalled() throws -> Bool {
+        try archives.allSatisfy { try $0.download.isVerified(directory.appendingPathComponent($0.name)) }
+    }
+
+    func download() async throws {
+        for archive in archives {
+            try Task.checkCancellation()
+            _ = try await archive.download.install(in: directory)
+        }
+    }
+
+    func importFiles(_ urls: [URL]) throws {
+        let selected = try urls.map { url in
+            guard let archive = try archives.first(where: { try $0.download.isVerified(url) }) else {
+                throw TranslationError("模型文件大小或校验值不匹配：\(url.lastPathComponent)",
+                                       "Invalid OCR model archive: \(url.lastPathComponent)")
+            }
+            return (archive, url)
+        }
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        for (archive, url) in selected {
+            try Task.checkCancellation()
+            let temporary = directory.appendingPathComponent(".\(UUID().uuidString).part")
+            defer { try? files.removeItem(at: temporary) }
+            try files.copyItem(at: url, to: temporary)
+            guard try archive.download.isVerified(temporary) else { throw CocoaError(.fileReadCorruptFile) }
+            let destination = directory.appendingPathComponent(archive.name)
+            if files.fileExists(atPath: destination.path) {
+                _ = try files.replaceItemAt(destination, withItemAt: temporary)
+            } else {
+                try files.moveItem(at: temporary, to: destination)
+            }
+        }
+    }
+}
+
 // WebKit needs an HTTP origin for the local module Worker and the WASM runtime.
 private final class ScreenshotOCRAssets: @unchecked Sendable {
     private let listener: NWListener
     private let folder: URL
+    private let modelFiles: [String: URL]
     private let queue = DispatchQueue(label: "Screenshot OCR assets")
     // Restrict the loopback asset origin to this window's private URL path.
     private let prefix = "/\(UUID().uuidString)/"
     private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-    init(folder: URL) throws {
+    init(folder: URL, modelFiles: [String: URL]) throws {
         self.folder = folder
+        self.modelFiles = modelFiles
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters, on: .any)
@@ -194,7 +323,7 @@ private final class ScreenshotOCRAssets: @unchecked Sendable {
             let segments = path.split(separator: "/", omittingEmptySubsequences: false)
             let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
             if segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.unicodeScalars.allSatisfy(allowed.contains) }) {
-                let url = folder.appendingPathComponent(String(path))
+                let url = modelFiles[String(path)] ?? folder.appendingPathComponent(String(path))
                 switch url.pathExtension {
                 case "html": type = "text/html; charset=utf-8"
                 case "js", "mjs": type = "text/javascript; charset=utf-8"
@@ -206,7 +335,7 @@ private final class ScreenshotOCRAssets: @unchecked Sendable {
             }
         }
         let status = content == nil ? "404 Not Found" : "200 OK"
-        let headers = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(content?.count ?? 0)\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n"
+        let headers = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(content?.count ?? 0)\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"
         let body = content ?? Data()
         connection.send(content: Data(headers.utf8), completion: .contentProcessed { [weak self] error in
             guard error == nil else { self?.finish(id); return }
