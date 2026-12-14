@@ -4,6 +4,15 @@ import XCTest
 
 final class ScreenshotRenderingTests: XCTestCase {
     @MainActor
+    func testOCRWindowFitsTheDisplayWhereTheToolbarWasClicked() {
+        let left = NSRect(x: -1440, y: -200, width: 1440, height: 900)
+        let frame = ScreenshotOCRWindow.centeredFrame(size: NSSize(width: 560, height: 320), in: left)
+        XCTAssertEqual(frame, NSRect(x: -1000, y: 90, width: 560, height: 320))
+        let small = NSRect(x: 300, y: 1080, width: 480, height: 320)
+        XCTAssertEqual(ScreenshotOCRWindow.centeredFrame(size: NSSize(width: 700, height: 520), in: small), small)
+    }
+
+    @MainActor
     func testTextWrapsAndNativeEditorRetainsAllInput() throws {
         let font = NSFont.systemFont(ofSize: 18, weight: .medium)
         let limits = NSRect(x: -300, y: 100, width: 240, height: 500)

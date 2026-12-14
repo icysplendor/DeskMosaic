@@ -1,5 +1,6 @@
 import AppKit
 import Network
+import OSLog
 import UniformTypeIdentifiers
 import WebKit
 
@@ -12,6 +13,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private let models: ScreenshotOCRModels
     private static var transfers: [String: Int] = [:]
     private static var errors: [String: String] = [:]
+    private var startupTimeout: Task<Void, Never>?
     private var ready = false
     private var showingResult = false
     private var activePaths: [String: String] = [:]
@@ -30,14 +32,17 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             let result = try ScreenshotOCRWindow(png: png, assets: folder, english: english)
             current?.close()
             current = result
-            result.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
+            result.showWindow(nil)
             result.window?.makeKeyAndOrderFront(nil)
+            result.window?.orderFrontRegardless()
+            screenshotOCRLog.notice("OCR window ordered front")
             result.start()
         } catch {
+            screenshotOCRLog.error("OCR window creation failed")
             let alert = NSAlert()
             alert.messageText = english ? "Could not open OCR" : "无法打开 OCR"
-            alert.informativeText = english ? "Check that the app includes the OCR resources." : "请检查应用是否包含 OCR 资源。"
+            alert.informativeText = error.localizedDescription
             alert.runModal()
         }
     }
@@ -48,7 +53,9 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         let catalog = try ScreenshotOCRModels(folder: assets)
         models = catalog
         server = try ScreenshotOCRAssets(folder: assets)
-        browser = WKWebView(frame: .zero)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        browser = WKWebView(frame: .zero, configuration: configuration)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: png == nil ? 700 : 560, height: png == nil ? 520 : 320),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
                               backing: .buffered, defer: false)
@@ -57,18 +64,41 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         window.minSize = NSSize(width: 360, height: png == nil ? 240 : 176)
         window.delegate = self
         window.contentView = browser
-        window.center()
+        window.tabbingMode = .disallowed
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let pointer = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) {
+            let area = screen.visibleFrame
+            let frame = Self.centeredFrame(size: window.frame.size, in: area)
+            window.setFrame(frame, display: false)
+        } else {
+            window.center()
+        }
         browser.navigationDelegate = self
         browser.configuration.userContentController.add(self, name: "ocr")
     }
 
     required init?(coder: NSCoder) { return nil }
 
+    static func centeredFrame(size: NSSize, in area: NSRect) -> NSRect {
+        let width = min(size.width, area.width)
+        let height = min(size.height, area.height)
+        return NSRect(x: area.midX - width / 2, y: area.midY - height / 2, width: width, height: height)
+    }
+
     private func start() {
+        startupTimeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled, let self, !self.ready else { return }
+            self.showLoadError(self.english ? "The local OCR page did not respond." : "本地 OCR 页面启动超时。")
+        }
         server.start { [weak self] url in
             Task { @MainActor in
                 guard let self, Self.current === self else { return }
-                guard let url else { self.showLoadError(); return }
+                guard let url else {
+                    self.showLoadError(self.english ? "Could not start the local OCR service." : "无法启动本地 OCR 服务。")
+                    return
+                }
                 self.page = url
                 self.browser.load(URLRequest(url: url))
             }
@@ -80,6 +110,9 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         switch action {
         case "ready":
+            guard !failed, !ready else { return }
+            startupTimeout?.cancel()
+            screenshotOCRLog.notice("OCR page ready")
             ready = true
             refreshModels()
         case "fit":
@@ -171,6 +204,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
                 let configured = PersistentConfigurationStore.shared.configuration.ocrModelPaths
                 let (paths, external) = try await models.resolve(configured)
                 try Task.checkCancellation()
+                screenshotOCRLog.notice("OCR model check completed")
                 activePaths = paths
                 let quick = paths["det.tar"] != nil && paths["rec.tar"] != nil
                 let fine = paths["vl"] != nil && paths["vision"] != nil
@@ -183,10 +217,10 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
                                 "external": external, "busy": Self.transfers, "errors": Self.errors],
                     in: nil, in: .page
                 ) { [weak self] result in
-                    if case .failure = result { self?.showLoadError() }
+                    if case .failure(let error) = result { self?.showLoadError(error.localizedDescription) }
                 }
             } catch {
-                if !Task.isCancelled { showLoadError() }
+                if !Task.isCancelled { showLoadError(error.localizedDescription) }
             }
         }
     }
@@ -255,23 +289,32 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        showLoadError()
+        showLoadError(error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        showLoadError()
+        showLoadError(error.localizedDescription)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        showLoadError()
+        showLoadError(english ? "The OCR browser process stopped." : "OCR 浏览器进程已停止。")
     }
 
-    private func showLoadError() {
+    private func showLoadError(_ detail: String) {
         guard Self.current === self, !failed, let window else { return }
         failed = true
+        screenshotOCRLog.error("OCR page failed")
         let alert = NSAlert()
         alert.messageText = english ? "Could not load OCR" : "无法加载 OCR"
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        alert.informativeText = detail
+        alert.addButton(withTitle: english ? "Retry" : "重试")
+        alert.addButton(withTitle: english ? "Close" : "关闭")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, Self.current === self else { return }
+            if response == .alertFirstButtonReturn {
+                Self.show(png: self.image, english: self.english)
+            } else { self.close() }
+        }
     }
 
     func windowWillStartLiveResize(_ notification: Notification) {
@@ -279,6 +322,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     }
 
     func windowWillClose(_ notification: Notification) {
+        startupTimeout?.cancel()
         modelWork?.cancel()
         recognition?.cancel()
         browser.stopLoading()

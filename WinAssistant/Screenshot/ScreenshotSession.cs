@@ -1772,12 +1772,27 @@ internal sealed class ScreenshotSession : IDisposable
     private void RecognizeSelection()
     {
         if (recording is not null) return;
-        using var output = CreateEditedBitmap();
-        if (output is null) return;
-        using var png = new System.IO.MemoryStream();
-        output.Save(png, DrawingImaging.ImageFormat.Png);
+        byte[] bytes;
+        try
+        {
+            using var output = CreateEditedBitmap() ?? throw new InvalidOperationException();
+            using var png = new MemoryStream();
+            output.Save(png, DrawingImaging.ImageFormat.Png);
+            bytes = png.ToArray();
+        }
+        catch (Exception error) when (error is InvalidOperationException or ExternalException or ArgumentException or OutOfMemoryException)
+        {
+            HideOverlays();
+            try
+            {
+                MessageBox.Show(englishToolbar ? "Could not prepare the screenshot for OCR. Try a smaller selection."
+                    : "无法生成 OCR 截图，请缩小选区后重试。", "OCR", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally { RestoreOverlays(); }
+            return;
+        }
         Close();
-        ScreenshotOcrWindow.Open(png.ToArray(), englishToolbar);
+        ScreenshotOcrWindow.Open(bytes, englishToolbar);
     }
 
     private void Finish()

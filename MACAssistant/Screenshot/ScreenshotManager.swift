@@ -1,7 +1,11 @@
 import AppKit
 import CoreGraphics
+import OSLog
 import ScreenCaptureKit
 import UniformTypeIdentifiers
+
+// Keep OCR diagnostics limited to lifecycle events. Never log screenshots, text or file paths.
+let screenshotOCRLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DeskMosaic", category: "ScreenshotOCR")
 
 @MainActor
 final class ScreenshotManager {
@@ -58,8 +62,11 @@ final class ScreenshotManager {
         captureSession.onCancel = { [weak self] in self?.closeCapture() }
         captureSession.onSave = { [weak self] in self?.closeCapture() }
         captureSession.onOCR = { [weak self] png in
-            self?.closeCapture()
-            ScreenshotOCRWindow.show(png: png, english: SettingsManager.shared.language == "en-US")
+            // Restoring the former app here can switch Spaces after the OCR window opens.
+            self?.closeCapture(restorePreviousApp: false)
+            DispatchQueue.main.async {
+                ScreenshotOCRWindow.show(png: png, english: SettingsManager.shared.language == "en-US")
+            }
         }
         captureSession.onRecordingStarted = { [weak self] in
             guard let self else { return }
@@ -88,11 +95,11 @@ final class ScreenshotManager {
         }
     }
 
-    private func closeCapture() {
+    private func closeCapture(restorePreviousApp: Bool = true) {
         releaseScreenshotCursor()
         session?.close()
         session = nil
-        previousApplication?.activate(options: [.activateIgnoringOtherApps])
+        if restorePreviousApp { previousApplication?.activate(options: [.activateIgnoringOtherApps]) }
         previousApplication = nil
     }
 
@@ -482,7 +489,7 @@ private final class ScreenshotSession {
     private var sizeInputBuffer = ""
     private var pendingInputWidth: Int?
     private var sizeInputError: String?
-    private var isPresentingSavePanel = false
+    private var isPresentingDialog = false
     private var isClosed = false
     private var isStartingRecording = false
     private var recording: RegionRecording?
@@ -574,7 +581,7 @@ private final class ScreenshotSession {
             window.makeFirstResponder(view)
         }
         keyEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, !self.isPresentingSavePanel else { return event }
+            guard let self, !self.isPresentingDialog else { return event }
             if self.recording != nil, !self.isRecordingInput(event.window) { return event }
             if self.handleTextInputKey(event) {
                 return nil
@@ -601,7 +608,7 @@ private final class ScreenshotSession {
         rightMouseEventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.rightMouseDown, .rightMouseUp]
         ) { [weak self] event in
-            guard let self, !self.isPresentingSavePanel else { return event }
+            guard let self, !self.isPresentingDialog else { return event }
             if self.recording != nil, !self.isRecordingInput(event.window) { return event }
             if event.type == .rightMouseUp {
                 self.cancel()
@@ -652,14 +659,15 @@ private final class ScreenshotSession {
             commitTextInput()
         }
 
-        if !locksSelection, clickCount == 2, let selection, selection.contains(point) {
-            finish()
-            return
-        }
         if handleMoreColorPaletteClick(at: point) {
             return
         }
         if handleToolbarClick(at: point) {
+            return
+        }
+        // The toolbar can overlap a selection that fills the screen.
+        if !locksSelection, clickCount == 2, let selection, selection.contains(point) {
+            finish()
             return
         }
         showsMoreColors = false
@@ -1113,10 +1121,28 @@ private final class ScreenshotSession {
     }
 
     private func recognizeSelection() {
-        guard !locksSelection,
-              let image = renderedSelection(),
+        screenshotOCRLog.notice("OCR toolbar pressed")
+        guard !locksSelection else {
+            screenshotOCRLog.notice("OCR unavailable while recording starts")
+            NSSound.beep()
+            return
+        }
+        guard let image = renderedSelection(),
               let bitmap = image.representations.compactMap({ $0 as? NSBitmapImageRep }).first,
-              let png = bitmap.representation(using: .png, properties: [:]) else { return }
+              let png = bitmap.representation(using: .png, properties: [:]), !png.isEmpty else {
+            screenshotOCRLog.error("OCR screenshot encoding failed")
+            isPresentingDialog = true
+            windows.forEach { $0.orderOut(nil) }
+            NSCursor.arrow.set()
+            let alert = NSAlert()
+            alert.messageText = englishToolbar ? "Could not prepare the screenshot for OCR" : "无法生成 OCR 截图"
+            alert.informativeText = englishToolbar ? "Try a smaller selection." : "请缩小选区后重试。"
+            alert.runModal()
+            isPresentingDialog = false
+            restoreAfterDialog()
+            return
+        }
+        screenshotOCRLog.notice("OCR screenshot encoded")
         onOCR?(png)
     }
 
@@ -1140,30 +1166,30 @@ private final class ScreenshotSession {
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
 
-        isPresentingSavePanel = true
+        isPresentingDialog = true
         windows.forEach { $0.orderOut(nil) }
         NSCursor.arrow.set()
         let response = panel.runModal()
 
         guard response == .OK, let url = panel.url else {
-            isPresentingSavePanel = false
-            restoreAfterSavePanel()
+            isPresentingDialog = false
+            restoreAfterDialog()
             return
         }
         do {
             try data.write(to: url, options: .atomic)
-            isPresentingSavePanel = false
+            isPresentingDialog = false
             onSave?()
         } catch {
             let alert = NSAlert(error: error)
             alert.messageText = "无法保存截图"
             alert.runModal()
-            isPresentingSavePanel = false
-            restoreAfterSavePanel()
+            isPresentingDialog = false
+            restoreAfterDialog()
         }
     }
 
-    private func restoreAfterSavePanel() {
+    private func restoreAfterDialog() {
         windows.forEach { $0.orderFrontRegardless() }
         focusWindow(at: NSEvent.mouseLocation)
         updateCursor(at: NSEvent.mouseLocation)
@@ -1807,7 +1833,7 @@ private final class ScreenshotSession {
     }
 
     private func toolbarTitleColor(index: Int) -> NSColor {
-        if locksSelection, index == sizeButtonIndex || index == saveButtonIndex { return .disabledControlTextColor }
+        if locksSelection, index == sizeButtonIndex || index == saveButtonIndex || (recording == nil && index == ocrButtonIndex) { return .disabledControlTextColor }
         if index == recordButtonIndex && recording != nil { return .white }
         if index == finishButtonIndex && recording == nil { return .black }
         return .labelColor

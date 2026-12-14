@@ -32,6 +32,7 @@ internal sealed class ScreenshotOcrWindow : Window
     private Dictionary<string, string> activePaths = new();
     private int refresh;
     private bool ready;
+    private bool failed;
     private bool showingResult;
     private bool recognizing;
     private readonly WebView2 browser = new();
@@ -68,7 +69,15 @@ internal sealed class ScreenshotOcrWindow : Window
         var result = new ScreenshotOcrWindow(png, english);
         current = result;
         result.Show();
+        _ = result.WatchStartupAsync();
         _ = result.InitializeAsync();
+    }
+
+    private async Task WatchStartupAsync()
+    {
+        try { await Task.Delay(TimeSpan.FromSeconds(15), lifetime.Token); }
+        catch (OperationCanceledException) { return; }
+        if (!ready) ShowLoadError(english ? "The local OCR page did not respond." : "本地 OCR 页面启动超时。");
     }
 
     private async Task InitializeAsync()
@@ -86,9 +95,9 @@ internal sealed class ScreenshotOcrWindow : Window
             var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "WinAssistant", "ScreenshotOcrWebView");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
-            if (closed) return;
+            if (closed || failed) return;
             await browser.EnsureCoreWebView2Async(environment);
-            if (closed) return;
+            if (closed || failed) return;
             var web = browser.CoreWebView2;
             web.Settings.AreDevToolsEnabled = false;
             web.Settings.AreDefaultContextMenusEnabled = false;
@@ -137,7 +146,7 @@ internal sealed class ScreenshotOcrWindow : Window
 
     private async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (closed || args.Source != Entry) return;
+        if (failed || closed || args.Source != Entry) return;
         try
         {
             using var message = JsonDocument.Parse(args.WebMessageAsJson);
@@ -339,12 +348,22 @@ internal sealed class ScreenshotOcrWindow : Window
 
     private void ShowLoadError(string details)
     {
-        image = null;
-        Content = new System.Windows.Controls.TextBlock
+        if (failed || closed) return;
+        failed = true;
+        var panel = new System.Windows.Controls.StackPanel();
+        panel.Children.Add(new System.Windows.Controls.TextBlock
         {
             Text = (english ? "Could not load OCR." : "无法加载 OCR。") + "\n" + details,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(20)
+        });
+        var retry = new System.Windows.Controls.Button
+        {
+            Content = english ? "Retry" : "重试",
+            HorizontalAlignment = HorizontalAlignment.Center
         };
+        retry.Click += (_, _) => Open(image, english);
+        panel.Children.Add(retry);
+        Content = panel;
     }
 }
