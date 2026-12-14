@@ -1,74 +1,181 @@
 import { PaddleOCR } from "@paddleocr/paddleocr-js";
 import MarkdownIt from "markdown-it";
 
-const status = document.querySelector("#status");
-const result = document.querySelector("#result");
-const copy = document.querySelector("#copy");
-const models = document.querySelector("#models");
-const download = document.querySelector("#download");
-const importFiles = document.querySelector("#import");
-const detSource = document.querySelector("#det-source");
-const recSource = document.querySelector("#rec-source");
+const $ = id => document.getElementById(id);
 const markdown = new MarkdownIt({ breaks: true, html: false }).disable(["link", "image", "autolink"]);
+const names = { quick: "PP-OCRv6 Small", fine: "PaddleOCR-VL-1.8" };
+const pages = {};
 let english = false;
-let source = "";
-
+let current;
+let raw = false;
+let copying;
+let downloadIndex;
 const t = (zh, en) => english ? en : zh;
+const label = id => id === "quick" ? t("快速识别", "Quick") : t("精细识别", "Detailed");
+
 function notifyHost(message) {
     if (window.chrome?.webview) window.chrome.webview.postMessage(message);
     else window.webkit?.messageHandlers.ocr.postMessage(message);
 }
 
-function localize(useEnglish) {
-    english = useEnglish;
-    document.documentElement.lang = t("zh-CN", "en");
-    copy.textContent = t("复制 Markdown", "Copy Markdown");
+function status(message, busy = false) {
+    $("status").textContent = message;
+    $("status").classList.toggle("busy", busy);
 }
 
-window.ocrModelState = (state, useEnglish, detail = "") => {
-    localize(useEnglish);
-    models.hidden = false;
-    copy.hidden = true;
-    const busy = state === "downloading" || state === "importing";
-    download.hidden = state === "installed";
-    download.disabled = importFiles.disabled = busy;
-    download.textContent = t("下载模型", "Download models");
-    importFiles.textContent = t("导入模型文件…", "Import model files…");
-    detSource.textContent = t("下载文字检测文件", "Download detection file");
-    recSource.textContent = t("下载文字识别文件", "Download recognition file");
-    document.querySelector("#model-description").textContent = t(
-        "PP-OCRv6 Small · 约 31 MB。应用内下载优先使用百度飞桨国内源。",
-        "PP-OCRv6 Small · about 31 MB. In-app downloads try the Baidu PaddlePaddle server first.");
-    document.querySelector("#manual-description").textContent = t(
-        "也可以在浏览器中下载两个 .tar 文件，然后导入。请保留压缩包。",
-        "You can also download both .tar files in your browser and import them as archives.");
-    const labels = {
-        missing: t("请先安装 OCR 模型", "Install OCR models to continue"),
-        installed: t("OCR 模型已安装", "OCR models installed"),
-        downloading: t("正在下载并校验模型…", "Downloading and verifying models…"),
-        importing: t("正在校验模型文件…", "Verifying model files…"),
-        failed: t("未能安装模型", "Could not install models"),
-    };
-    status.textContent = labels[state];
-    result.textContent = detail;
+function add(parent, tag, text = "", className = "") {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = className;
+    parent.append(element);
+    return element;
+}
+
+function button(parent, text, click, style) {
+    const element = add(parent, "button", text, style);
+    element.onclick = click;
+    return element;
+}
+
+function modelCard(id, installed, partial) {
+    const quick = id === "quick";
+    const card = add($("models"), "div", "", "model");
+    const heading = add(card, "div", "", "row");
+    add(heading, "h2", label(id));
+    add(heading, "small", names[id] + (quick ? " · 31 MB" : " · 1.82 GB"));
+    const missing = partial ? t("文件不完整", "Incomplete") : t("未安装", "Not installed");
+    add(heading, "small", installed ? t("已安装", "Installed") : missing, installed ? "ready" : "");
+    add(card, "p", quick ? t("截图后优先使用，适合日常取字。", "Runs first for everyday screenshots.")
+        : t("小字或密集段落可用原图重新识别，耗时较长。", "Try the original image again for small or dense text. Takes longer."));
+    const actions = add(card, "div", "", "row");
+    const send = action => notifyHost({ action, group: id });
+    if (!installed) button(actions, t("下载模型", "Download"), () => send("download"), "primary");
+    button(actions, t("导入文件…", "Import files…"), () => send("import"));
+    if (installed || partial) {
+        button(actions, t("移除", "Remove"), () => {
+            actions.replaceChildren();
+            add(actions, "span", t("移除本机模型文件？", "Remove local model files?"));
+            button(actions, t("取消", "Cancel"), () => actions.replaceChildren(...original));
+            button(actions, t("确认移除", "Remove"), () => send("remove"), "danger");
+        }, "danger");
+        const original = [...actions.children];
+    }
+    const manual = add(card, "details");
+    const site = quick ? t("百度飞桨", "PaddlePaddle") : t("魔搭社区", "ModelScope");
+    add(manual, "summary", t("手动下载 · ", "Manual download · ") + site);
+    add(manual, "p", quick ? t("下载两个 .tar 文件后一起导入，无需解压。", "Import both .tar files without unpacking.")
+        : t("下载两个 .gguf 文件后一起导入。", "Download and import both .gguf files together."));
+    const links = quick ? [["det.tar", t("文字检测", "Detection")], ["rec.tar", t("文字识别", "Recognition")]]
+        : [["vl", t("语言模型", "Language model")], ["vision", t("视觉编码器", "Vision projector")]];
+    for (const [asset, text] of links) button(manual, text, () => notifyHost({ action: "source", asset }));
+}
+
+window.ocrProgress = (group, step, index) => {
+    downloadIndex = index;
+    for (const control of $("models").querySelectorAll("button")) control.disabled = true;
+    status(label(group) + " · " + (step === "download"
+        ? t("正在下载并校验文件 ", "Downloading and verifying file ") + index + "/2"
+        : t("正在处理模型文件…", "Processing model files…")), true);
 };
 
-download.addEventListener("click", () => notifyHost({ action: "download" }));
-importFiles.addEventListener("click", () => notifyHost({ action: "import" }));
-detSource.addEventListener("click", () => notifyHost({ action: "source", asset: "det.tar" }));
-recSource.addEventListener("click", () => notifyHost({ action: "source", asset: "rec.tar" }));
-copy.addEventListener("click", () => notifyHost({ action: "copy", text: source }));
+window.ocrPercent = (index, percent) => {
+    if (index !== downloadIndex) return;
+    $("percent")?.remove();
+    add($("status"), "span", "  ·  " + percent + "%").id = "percent";
+};
+
+window.ocrState = (useEnglish, capture, quick, fine, png, error, present = []) => {
+    downloadIndex = undefined;
+    english = useEnglish;
+    document.documentElement.lang = t("zh-CN", "en");
+    $("models").replaceChildren();
+    if (!capture || (!quick && !fine) || error) {
+        $("title").textContent = t("OCR 模型", "OCR models");
+        $("models").hidden = false;
+        status(error || (capture ? t("安装任一模型后，自动识别本次截图。", "Install either model to read this screenshot.")
+            : t("模型按需下载，截图仅在本机处理。", "Models are optional. Screenshots stay on this device.")));
+        modelCard("quick", quick, present.includes("quick"));
+        modelCard("fine", fine, present.includes("fine"));
+        return;
+    }
+    $("models").hidden = true;
+    $("actions").hidden = $("paper").hidden = false;
+    $("title").textContent = t("识别结果", "OCR result");
+    $("versions").setAttribute("role", "tablist");
+    for (const id of Object.keys(names)) {
+        if (id === "quick" ? !quick : !fine) continue;
+        const tab = button($("versions"), label(id), () => select(id));
+        tab.setAttribute("role", "tab");
+        tab.setAttribute("aria-controls", "result");
+        tab.id = id;
+        tab.title = names[id];
+        pages[id] = { tab, source: "", scroll: 0 };
+    }
+    $("result").setAttribute("role", "tabpanel");
+    select(quick ? "quick" : "fine");
+    if (quick) runQuick(png);
+};
+
+function select(id) {
+    if (current) pages[current].scroll = $("result").scrollTop;
+    current = id;
+    for (const [key, page] of Object.entries(pages)) page.tab.setAttribute("aria-selected", key === id);
+    $("result").setAttribute("aria-labelledby", id);
+    if (id === "fine" && !pages.fine.source && !pages.fine.pending) {
+        pages.fine.pending = true;
+        pages.fine.error = "";
+        notifyHost({ action: "recognize" });
+    }
+    render();
+}
+
+$("versions").onkeydown = event => {
+    if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    const other = pages[current === "quick" ? "fine" : "quick"];
+    if (other) { other.tab.focus(); other.tab.click(); }
+};
+
+function render() {
+    const page = pages[current];
+    const text = page.source;
+    $("engine").textContent = names[current];
+    $("count").textContent = text ? [...text].length + t(" 个字符", " characters") : "";
+    $("format").disabled = $("copy").disabled = !text;
+    $("format").setAttribute("aria-pressed", raw);
+    $("format").textContent = raw ? t("返回预览", "Preview") : t("查看源码", "View source");
+    $("copy").textContent = t("复制 Markdown", "Copy Markdown");
+    $("result").classList.toggle("raw", raw);
+    if (raw) $("result").textContent = text;
+    else $("result").innerHTML = markdown.render(text);
+    $("result").scrollTop = page.scroll;
+    if (page.error) status(page.error);
+    else if (!text) status(t("正在本机识别…", "Recognizing locally…"), true);
+    else if (current === "quick" && pages.fine && !pages.fine.source)
+        status(pages.fine.pending ? t("精细识别中，可先复制快速结果。", "Detailed recognition running. Quick results are ready.")
+            : t("文字有遗漏？切换到「精细识别」重新读取原图。", "Missing text? Choose Detailed to read the original again."), pages.fine.pending);
+    else status(t("识别完成 · 仅在本机处理", "Complete · Processed locally"));
+}
+
+function finish(id, text, error) {
+    Object.assign(pages[id], { source: text.trim(), pending: false, error: error || (text.trim() ? "" : t("没有识别到文字", "No text recognized")) });
+    if (current === id) render();
+    else if (id === "fine" && pages.quick.source) {
+        status(text.trim() ? t("精细识别已完成，切换标签查看。", "Detailed result ready. Switch tabs to view.")
+            : t("精细识别未成功，可切换标签重试。", "Detailed recognition failed. Select Detailed to retry."));
+    }
+}
+
+window.ocrFineResult = (text, error) => finish("fine", text, error);
+$("format").onclick = () => { raw = !raw; render(); };
+$("copy").onclick = () => {
+    copying = current;
+    notifyHost({ action: "copy", text: pages[current].source });
+};
 window.ocrCopyResult = success => {
-    status.textContent = success ? t("已复制 Markdown", "Markdown copied") : t("无法写入剪贴板", "Could not write to the clipboard");
+    if (copying === current) status(success ? t("已复制 Markdown", "Markdown copied") : t("无法写入剪贴板", "Could not write to clipboard"));
 };
 
-window.runScreenshotOCR = async (png, useEnglish) => {
-    localize(useEnglish);
-    models.hidden = true;
-    copy.hidden = false;
-    copy.disabled = true;
-    result.textContent = "";
-    status.textContent = t("正在加载 OCR 模型…", "Loading OCR models…");
+async function runQuick(png) {
     let engine;
     try {
         engine = await PaddleOCR.create({
@@ -79,23 +186,17 @@ window.runScreenshotOCR = async (png, useEnglish) => {
             textRecognitionModelAsset: { url: new URL("./rec.tar", location.href).href },
             ortOptions: { backend: "wasm", numThreads: 1, wasmPaths: new URL("./wasm/", location.href).href },
         });
-        status.textContent = t("正在识别…", "Recognizing text…");
         const bytes = Uint8Array.from(atob(png), character => character.charCodeAt(0));
         const [page] = await engine.predict(new Blob([bytes], { type: "image/png" }), {
             textDetLimitSideLen: 1280,
             textDetLimitType: "min",
             textDetMaxSideLimit: 2560,
         });
-        // The SDK returns lines in reading order. Keep their breaks for copying.
-        source = page.items.map(line => line.text.trim()).filter(Boolean).join("\n");
-        result.innerHTML = markdown.render(source);
-        copy.disabled = !source;
-        status.textContent = source ? "PP-OCRv6 Small" : t("没有识别到文字", "No text recognized");
+        finish("quick", page.items.map(line => line.text.trim()).filter(Boolean).join("\n"));
     } catch (error) {
-        status.textContent = t("OCR 识别失败", "OCR failed");
-        result.textContent = error.message ?? String(error);
+        finish("quick", "", error.message ?? String(error));
     } finally {
         await engine?.dispose();
     }
-};
+}
 notifyHost({ action: "ready" });

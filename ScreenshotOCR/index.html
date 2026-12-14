@@ -9,21 +9,28 @@
 <script type="module" src="result.js"></script>
 </head>
 <body>
-<header><span id="status" role="status" aria-live="polite">正在检查 OCR 模型…</span><button id="copy" disabled>复制 Markdown</button></header>
-<main aria-label="OCR">
-<section id="models" hidden>
-  <p id="model-description"></p>
-  <div class="actions">
-    <button id="download" type="button"></button>
-    <button id="import" type="button"></button>
+<header>
+  <div class="heading">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+      <path d="M3 8V5Q3 3 5 3H8M16 3H19Q21 3 21 5V8M21 16V19Q21 21 19 21H16M8 21H5Q3 21 3 19V16M7 9H17M7 13H17M7 17H13"/>
+    </svg>
+    <h1 id="title">OCR</h1>
   </div>
-  <p id="manual-description"></p>
-  <div class="actions">
-    <button id="det-source" type="button"></button>
-    <button id="rec-source" type="button"></button>
+  <div id="actions" class="row" hidden>
+    <button id="copy" class="primary" disabled></button>
   </div>
-</section>
-<div id="result"></div>
+</header>
+<main>
+  <div id="status" role="status" aria-live="polite">正在检查 OCR 模型…</div>
+  <section id="models" hidden></section>
+  <section id="paper" hidden>
+    <div class="tools row">
+      <div id="versions" class="row"></div>
+      <button id="format" aria-pressed="false">Markdown</button>
+    </div>
+    <article id="result" tabindex="0"></article>
+    <footer><span id="engine"></span><span id="count"></span></footer>
+  </section>
 </main>
 </body>
 </html>

@@ -177,6 +177,29 @@ enum ChineseEnglishSource: String {
     }
 }
 
+private final class ModelDownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let size: UInt64
+    private let report: @Sendable (Int) -> Void
+    private var lastPercent = -1
+
+    init(size: UInt64, report: @escaping @Sendable (Int) -> Void) {
+        self.size = size
+        self.report = report
+    }
+
+    // URLSession delivers these callbacks on its serial delegate queue.
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
+                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let percent = Int(min(100, UInt64(max(0, totalBytesWritten)) * 100 / size))
+        if percent != lastPercent {
+            lastPercent = percent
+            report(percent)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+}
+
 struct TranslationModelDownload: Sendable {
     let url: URL
     let name: String
@@ -242,7 +265,7 @@ struct TranslationModelDownload: Sendable {
         return downloaded
     }
 
-    func install(in modelDirectory: URL? = nil) async throws -> String {
+    func install(in modelDirectory: URL? = nil, progress: (@Sendable (Int) -> Void)? = nil) async throws -> String {
         let files = FileManager.default
         let directory = try modelDirectory ?? Self.modelDirectory()
         try files.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -274,7 +297,8 @@ struct TranslationModelDownload: Sendable {
         return destination.path
 
         func download(from source: URL) async throws {
-            let (temporary, response) = try await session.download(from: source)
+            let delegate = progress.map { ModelDownloadProgress(size: size, report: $0) }
+            let (temporary, response) = try await session.download(from: source, delegate: delegate)
             defer { try? files.removeItem(at: temporary) }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
@@ -697,7 +721,7 @@ final class TranslationEngine {
                                "Could not find \(name). Use a compatible release or configure a custom engine.")
     }
 
-    private func startServer(_ http: URLSession, path: String, model: String, arguments: [String],
+    func startServer(_ http: URLSession, path: String, model: String, arguments: [String],
                              useBundledMetal: Bool, mode: String, command: [String], diagnostic: TranslationDiagnosticLog?) async throws
         -> (url: String, backend: String) {
         if mode != "cpu" {
@@ -819,7 +843,7 @@ final class TranslationEngine {
 
 }
 
-private final class TranslationHTTPDelegate: NSObject, URLSessionTaskDelegate {
+final class TranslationHTTPDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

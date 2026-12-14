@@ -11,6 +11,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private let english: Bool
     private let models: ScreenshotOCRModels
     private var modelWork: Task<Void, Never>?
+    private var recognition: Task<Void, Never>?
     private var image: Data?
     private var page: URL?
     private var failed = false
@@ -42,7 +43,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         models = catalog
         server = try ScreenshotOCRAssets(folder: assets, modelFiles: catalog.modelFiles)
         browser = WKWebView(frame: .zero)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 480),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 520),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
                               backing: .buffered, defer: false)
         super.init(window: window)
@@ -74,22 +75,36 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         switch action {
         case "ready":
             withModels { try await self.showModelState() }
-        case "download":
+        case "recognize":
+            recognize()
+        case "download", "import", "remove":
+            guard let group = body["group"] as? String, ["quick", "fine"].contains(group),
+                  recognition == nil else { return }
             withModels {
-                self.showModelState("downloading")
-                try await self.models.download()
-                try await self.showModelState()
-            }
-        case "import":
-            withModels {
-                guard let window = self.window else { return }
-                let panel = NSOpenPanel()
-                panel.allowedContentTypes = [UTType(filenameExtension: "tar") ?? .archive]
-                panel.allowsMultipleSelection = true
-                guard await panel.beginSheetModal(for: window) == .OK else { return }
-                try Task.checkCancellation()
-                self.showModelState("importing")
-                try await self.models.importFiles(panel.urls)
+                if action == "import" {
+                    guard let window = self.window else { return }
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [UTType(filenameExtension: group == "fine" ? "gguf" : "tar") ?? .data]
+                    panel.allowsMultipleSelection = true
+                    guard await panel.beginSheetModal(for: window) == .OK else { return }
+                    try Task.checkCancellation()
+                    self.progress(group, action, 0)
+                    try await self.models.importFiles(panel.urls, group: group)
+                } else if action == "remove" {
+                    self.progress(group, action, 0)
+                    try await self.models.remove(group)
+                } else {
+                    for index in 0..<2 {
+                        try Task.checkCancellation()
+                        self.progress(group, action, index + 1)
+                        try await self.models.download(group, index: index) { [weak self] percent in
+                            Task { @MainActor in
+                                guard let self, self.modelWork != nil else { return }
+                                self.browser.evaluateJavaScript("window.ocrPercent(\(index + 1), \(percent))", completionHandler: nil)
+                            }
+                        }
+                    }
+                }
                 try await self.showModelState()
             }
         case "source":
@@ -113,32 +128,94 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             do {
                 try await operation()
             } catch {
-                if !Task.isCancelled { showModelState("failed", detail: error.localizedDescription) }
+                if !Task.isCancelled {
+                    do { try await showModelState(error.localizedDescription) }
+                    catch { showLoadError() }
+                }
             }
         }
     }
 
-    private func showModelState() async throws {
-        let installed = try await models.isInstalled()
+    private func showModelState(_ error: String = "") async throws {
+        let quick = try await models.isInstalled("quick", verify: true)
+        // Keep the full GGUF integrity check off the quick recognition path.
+        let fine = try await models.isInstalled("fine", verify: false)
+        let partial = await models.partialGroups()
         try Task.checkCancellation()
-        guard installed else { showModelState("missing"); return }
-        guard let image else { showModelState("installed"); return }
-        self.image = nil
         browser.callAsyncJavaScript(
-            "window.runScreenshotOCR(png, english)",
-            arguments: ["png": image.base64EncodedString(), "english": english],
+            "window.ocrState(english, capture, quick, fine, png, detail, partial)",
+            arguments: ["english": english, "capture": image != nil, "quick": quick, "fine": fine,
+                        "png": quick ? (image?.base64EncodedString() ?? "") : "", "detail": error, "partial": partial],
             in: nil, in: .page
         ) { [weak self] result in
             if case .failure = result { self?.showLoadError() }
         }
     }
 
-    private func showModelState(_ state: String, detail: String = "") {
+    private func progress(_ group: String, _ action: String, _ index: Int) {
         browser.callAsyncJavaScript(
-            "window.ocrModelState(state, english, detail)",
-            arguments: ["state": state, "english": english, "detail": detail],
+            "window.ocrProgress(group, action, index)",
+            arguments: ["group": group, "action": action, "index": index],
             in: nil, in: .page, completionHandler: nil
         )
+    }
+
+    private func recognize() {
+        guard let image, recognition == nil else { return }
+        recognition = Task {
+            defer { recognition = nil }
+            var text = ""
+            var detail = ""
+            do {
+                let files = try await models.verifiedVisionFiles()
+                text = try await readImage(image, model: files.model, projector: files.projector)
+            } catch {
+                detail = error.localizedDescription
+            }
+            guard !Task.isCancelled else { return }
+            browser.callAsyncJavaScript("window.ocrFineResult(text, detail)",
+                arguments: ["text": text, "detail": detail], in: nil, in: .page, completionHandler: nil)
+        }
+    }
+
+    private func readImage(_ png: Data, model: String, projector: String) async throws -> String {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 300
+        let http = URLSession(configuration: config, delegate: TranslationHTTPDelegate(), delegateQueue: nil)
+        defer { http.invalidateAndCancel() }
+        let key = UUID().uuidString
+        let runner = TranslationEngine()
+        defer { runner.stop() }
+        let server = try await runner.startServer(http,
+            path: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/llama-server").path,
+            model: model, arguments: ["--mmproj", projector, "--api-key", key, "--ctx-size", "8192",
+                                      "--parallel", "1", "--no-webui", "--poll", "0"],
+            useBundledMetal: true, mode: "auto", command: [], diagnostic: nil)
+        try Task.checkCancellation()
+        var request = URLRequest(url: URL(string: server.url + "/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let content: [[String: Any]] = [
+            ["type": "image_url", "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
+            ["type": "text", "text": "OCR:"]
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "model": "PaddleOCR-VL-1.8", "temperature": 0, "max_tokens": 4096,
+            "messages": [["role": "user", "content": content]]
+        ] as [String: Any])
+        let (data, response) = try await http.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        struct Response: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable { let content: String }
+                let message: Message
+            }
+            let choices: [Choice]
+        }
+        return try JSONDecoder().decode(Response.self, from: data).choices.first?.message.content ?? ""
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -168,6 +245,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
 
     func windowWillClose(_ notification: Notification) {
         modelWork?.cancel()
+        recognition?.cancel()
         browser.stopLoading()
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "ocr")
         server.stop()
@@ -185,6 +263,8 @@ private actor ScreenshotOCRModels {
         let preferredURL: URL
         let fallbackURL: URL
 
+        var group: String { name.hasSuffix(".gguf") ? "fine" : "quick" }
+
         var download: TranslationModelDownload {
             TranslationModelDownload(url: fallbackURL, name: name, size: size, sha256: sha256, preferredURL: preferredURL)
         }
@@ -200,31 +280,62 @@ private actor ScreenshotOCRModels {
                                                 from: Data(contentsOf: folder.appendingPathComponent("models.json")))
         self.directory = directory
         self.archives = archives
-        modelFiles = Dictionary(uniqueKeysWithValues: archives.map { ($0.asset, directory.appendingPathComponent($0.name)) })
+        modelFiles = Dictionary(uniqueKeysWithValues: archives.filter { $0.group == "quick" }.map { ($0.asset, directory.appendingPathComponent($0.name)) })
     }
 
     nonisolated func sourceURL(for asset: String) -> URL? {
         archives.first { $0.asset == asset }?.preferredURL
     }
 
-    func isInstalled() throws -> Bool {
-        try archives.allSatisfy { try $0.download.isVerified(directory.appendingPathComponent($0.name)) }
-    }
-
-    func download() async throws {
-        for archive in archives {
-            try Task.checkCancellation()
-            _ = try await archive.download.install(in: directory)
+    func partialGroups() -> [String] {
+        archives.compactMap {
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.name).path) ? $0.group : nil
         }
     }
 
-    func importFiles(_ urls: [URL]) throws {
+    func isInstalled(_ group: String, verify: Bool) throws -> Bool {
+        let files = archives.filter { $0.group == group }
+        guard files.count == 2 else { return false }
+        return try files.allSatisfy {
+            let file = directory.appendingPathComponent($0.name)
+            return verify ? try $0.download.isVerified(file) : $0.download.hasExpectedSize(file.path)
+        }
+    }
+
+    func verifiedVisionFiles() throws -> (model: String, projector: String) {
+        guard try isInstalled("fine", verify: true),
+              let model = archives.first(where: { $0.asset == "vl" }),
+              let projector = archives.first(where: { $0.asset == "vision" }) else {
+            throw TranslationError("请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。",
+                                   "Reinstall PaddleOCR-VL-1.8 in OCR models.")
+        }
+        return (directory.appendingPathComponent(model.name).path, directory.appendingPathComponent(projector.name).path)
+    }
+
+    func remove(_ group: String) throws {
+        for archive in archives where archive.group == group {
+            let path = directory.appendingPathComponent(archive.name)
+            if FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
+        }
+    }
+
+    func download(_ group: String, index: Int, progress: @escaping @Sendable (Int) -> Void) async throws {
+        let files = archives.filter { $0.group == group }
+        guard files.indices.contains(index) else { throw CocoaError(.fileReadCorruptFile) }
+        _ = try await files[index].download.install(in: directory, progress: progress)
+    }
+
+    func importFiles(_ urls: [URL], group: String) throws {
+        let candidates = archives.filter { $0.group == group }
         let selected = try urls.map { url in
-            guard let archive = try archives.first(where: { try $0.download.isVerified(url) }) else {
+            guard let archive = try candidates.first(where: { try $0.download.isVerified(url) }) else {
                 throw TranslationError("模型文件大小或校验值不匹配：\(url.lastPathComponent)",
                                        "Invalid OCR model archive: \(url.lastPathComponent)")
             }
             return (archive, url)
+        }
+        guard Set(selected.map { $0.0.asset }).count == 2 else {
+            throw TranslationError("请同时选择两个模型文件。", "Select both model files.")
         }
         let files = FileManager.default
         try files.createDirectory(at: directory, withIntermediateDirectories: true)

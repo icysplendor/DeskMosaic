@@ -342,7 +342,7 @@ internal sealed class TranslationEngine
         }
     }
 
-    private static async Task<LocalServer> StartServer(HttpClient http, string executable, string model,
+    internal static async Task<LocalServer> StartServer(HttpClient http, string executable, string model,
         string[] arguments, string backend, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -388,7 +388,7 @@ internal sealed class TranslationEngine
         }
     }
 
-    private sealed class LocalServer : IDisposable
+    internal sealed class LocalServer : IDisposable
     {
         private readonly CancellationTokenRegistration cancellation;
         internal Process Process { get; }

@@ -14,5 +14,21 @@
     "sha256": "d267ab077a44a0eedb1ea8f8c542d263f211de8e9d7a029bf9fcfff7e5a88fb1",
     "preferredURL": "https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_onnx_infer.tar",
     "fallbackURL": "https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_rec_onnx_infer.tar?download=true"
+  },
+  {
+    "asset": "vl",
+    "name": "PaddleOCR-VL-1.8-GGUF.gguf",
+    "size": 935768736,
+    "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
+    "preferredURL": "https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF.gguf",
+    "fallbackURL": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF.gguf?download=true"
+  },
+  {
+    "asset": "vision",
+    "name": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+    "size": 881770560,
+    "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
+    "preferredURL": "https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+    "fallbackURL": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF-mmproj.gguf?download=true"
   }
 ]

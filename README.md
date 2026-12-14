@@ -45,19 +45,24 @@ DeskMosaic 把实时字幕、截图录屏、Markdown 笔记和音频切换放在
 截图设置分为「截图标注」和「录屏文件」。框选后，浮条从左到右依次提供标注工具、颜色和粗细、尺寸与撤销、保存、录屏、完成和 OCR。录屏中可以切换「操作桌面」继续使用其他应用，点「停止」后可打开视频或定位到文件夹。
 
 - **截图**可跨显示器拖框，也可悬停选窗、输入精确像素尺寸。选区内支持画笔、矩形、箭头、文字和马赛克。标注可移动、撤销。工具栏的「完成」将截图复制到剪贴板，左侧相邻的「录屏」开始录制选区。「保存」可导出 PNG。
-- **OCR** 在框选后点击工具栏的「OCR」。弹窗用 Markdown 预览识别结果，并可复制 Markdown。应用使用 PP-OCRv6 Small。模型单独安装，安装后在本机离线识别。OCR 读取和 PNG 导出相同的选区画面，适合提取文字，也能呈现图上已有的 Markdown 标记。
+- **OCR** 框选后点击「OCR」，识别与 PNG 导出相同的选区内容。弹窗一次只显示一个标签页，可切换 Markdown 预览和源码。「复制 Markdown」只复制当前页的结果。
 - **录屏**从截图选区开始。选区固定后，仍可操作桌面，随时切换到绘图工具给视频加标注。停止后生成 H.264 MP4。可在截图设置里调分辨率、帧率、码率、缓存和保存位置。区域录屏只录画面和标注，录声音可用「录写／翻译」里的 WAV 功能。
 
 ### 下载截图 OCR 模型
 
-在「设置 → 截图 → OCR 模型」点击「下载模型」。首次点截图工具栏里的「OCR」也会显示安装入口。检测和识别模型合计约 31 MB。应用优先使用百度飞桨国内源，网络错误、超时或校验失败时会尝试备用镜像。
+在「设置 → 截图 → OCR 模型」中分别下载、导入或移除模型。两个模型都不随安装包分发，安装后在本机离线识别。未安装时，点击「OCR」可直接安装任一模型并继续识别本次截图。
 
-手动安装时下载下表中的两个 `.tar` 文件，在同一窗口点击「导入模型文件」并选择它们。保留原始压缩包。应用会校验文件大小和 SHA-256，再复制到应用数据目录。
+- **快速识别** 使用 PP-OCRv6 Small（约 31 MB），优先从百度飞桨下载。装有此模型时默认使用它。
+- **精细识别** 使用 PaddleOCR-VL-1.8（约 1.82 GB），优先从魔搭社区下载。两者均已安装时，首次切到「精细识别」才加载大模型，重新读取原图。等待时仍可切回快速页，成功后切换标签无需重复识别。只装了精细模型时直接使用它。识别结束或关闭窗口会释放推理进程。这里使用选区文字识别，未集成整页版面分析。
 
-| 模型 | 百度飞桨国内源 | 备用镜像 |
+下载失败时自动尝试备用源。也可手动下载同一模型的两个文件，点击「导入文件」一起选择。快速模型的 `.tar` 文件无需解压。应用校验大小和 SHA-256 后再安装。
+
+| 模型 | 国内源 | 备用源 |
 | --- | --- | --- |
 | PP-OCRv6 Small 文字检测 | [下载检测包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_det_onnx_infer.tar) | [Hugging Face 镜像](https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_det_onnx_infer.tar?download=true) |
 | PP-OCRv6 Small 文字识别 | [下载识别包](https://paddle-model-ecology.bj.bcebos.com/paddlex/official_inference_model/paddle3.0.0/PP-OCRv6_small_rec_onnx_infer.tar) | [Hugging Face 镜像](https://huggingface.co/LunarOilRig/paddleocr-onnx/resolve/7b67be7e7eb3b1ed7f95eaff5c7521498b9515da/PP-OCRv6_small_rec_onnx_infer.tar?download=true) |
+| PaddleOCR-VL-1.8 语言模型 | [魔搭社区](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF.gguf) | [Hugging Face](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF.gguf?download=true) |
+| PaddleOCR-VL-1.8 视觉编码器 | [魔搭社区](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF-mmproj.gguf) | [Hugging Face](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF-mmproj.gguf?download=true) |
 
 ## 笔记本
 
