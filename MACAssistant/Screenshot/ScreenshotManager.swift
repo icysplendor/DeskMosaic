@@ -1648,10 +1648,10 @@ private final class ScreenshotSession {
 
     private var toolbarTitles: [String] {
         if englishToolbar {
-            let actions = recording == nil ? [isStartingRecording ? "Starting" : "Record", "Done", "OCR"] : ["Finish", "Interact", "Stop"]
+            let actions = recording == nil ? [isStartingRecording ? "Starting" : "Record", "OCR", "Done"] : ["Finish", "Interact", "Stop"]
             return ["Rect", "Arrow", "Pen", "Text ▾", "Mosaic ▾", "", "", "Pixels", "Undo", "Save"] + actions
         }
-        let actions = recording == nil ? [isStartingRecording ? "启动中" : "录屏", "完成", "OCR"] : ["完成", "操作桌面", "停止"]
+        let actions = recording == nil ? [isStartingRecording ? "启动中" : "录屏", "OCR", "完成"] : ["完成", "操作桌面", "停止"]
         return ["矩形", "箭头", "画笔", "文字 ▾", "马赛克 ▾", "", "", "像素", "撤销", "保存"] + actions
     }
 
@@ -1676,15 +1676,15 @@ private final class ScreenshotSession {
     }
 
     private var finishButtonIndex: Int {
-        saveButtonIndex + (recording == nil ? 2 : 1)
+        saveButtonIndex + (recording == nil ? 3 : 1)
     }
 
     private var desktopButtonIndex: Int { saveButtonIndex + 2 }
-    private var ocrButtonIndex: Int { saveButtonIndex + 3 }
+    private var ocrButtonIndex: Int { saveButtonIndex + 2 }
     private var recordButtonIndex: Int { saveButtonIndex + (recording == nil ? 1 : 3) }
 
     private func toolbarButtonWidth(index: Int) -> CGFloat {
-        if index == desktopButtonIndex { return 66 }
+        if index == (recording == nil ? finishButtonIndex : desktopButtonIndex) { return 66 }
         if index < ScreenshotTool.allCases.count, ScreenshotTool.allCases[index] == .mosaic {
             return 66
         }

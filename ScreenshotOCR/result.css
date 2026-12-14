@@ -14,8 +14,8 @@
 * { box-sizing:border-box }
 [hidden] { display:none!important }
 body { margin:0; height:100vh; display:flex; flex-direction:column }
-header,footer,.tools,.heading,.row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
-header,footer,.tools { justify-content:space-between }
+header,footer,.heading,.row { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+header,footer { justify-content:space-between }
 header { background:var(--card); border-bottom:1px solid var(--line); padding:13px 20px }
 svg { color:var(--accent) }
 h1,h2,p { margin:0 }
@@ -38,13 +38,24 @@ main { display:flex; flex:1; flex-direction:column; min-height:0; padding:0 18px
   border-radius:50%; border:2px solid var(--line); border-top-color:var(--accent); animation:spin 1s infinite linear;
 }
 @keyframes spin { to { transform:rotate(360deg) } }
-#paper,.model { background:var(--card); border:1px solid var(--line); border-radius:8px }
-#paper { display:flex; flex-direction:column; flex:1; min-height:155px }
-.tools,footer { padding:9px 14px }
-.tools { border-bottom:1px solid var(--line) }
-.tools button { padding:4px 9px; border-color:transparent }
-footer { border-top:1px solid var(--line); font-size:12px }
-article { flex:1; overflow:auto; padding:18px 22px; overflow-wrap:anywhere; line-height:1.8; font-size:15px }
+.model { background:var(--card); border:1px solid var(--line); border-radius:8px }
+body.capture { background:var(--card) }
+.capture header { padding:7px 10px; gap:6px }
+.capture main { padding:0 }
+.capture button { padding:4px 9px; line-height:20px; border-radius:6px }
+#versions { display:flex; background:var(--bg); padding:2px; border-radius:8px }
+#versions button { border-color:transparent; background:transparent }
+#versions [aria-selected=true] { background:var(--card); border-color:var(--line); font-weight:600 }
+#versions button:disabled { opacity:1; color:var(--muted); cursor:not-allowed }
+#versions span { margin-left:5px; padding:1px 4px; border:1px solid var(--line); border-radius:4px; font-size:11px }
+#actions { margin-left:auto; gap:6px }
+#paper { display:flex; flex-direction:column; flex:1; min-height:0 }
+footer { flex-wrap:nowrap; padding:4px 12px; border-top:1px solid var(--line); font-size:12px }
+footer #status { padding:0; font-size:inherit; max-height:4.7em; overflow:auto }
+#count { flex:none }
+#viewport { flex:1; overflow:auto }
+article { padding:10px 14px; overflow-wrap:anywhere; line-height:1.6; font-size:15px }
+article > :last-child { margin-bottom:0 }
 article > :first-child { margin-top:0 }
 article p { color:inherit; font-size:inherit; margin:0 0 1em }
 article h1 { font-size:21px }

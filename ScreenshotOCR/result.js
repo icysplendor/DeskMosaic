@@ -99,16 +99,23 @@ window.ocrState = (useEnglish, capture, quick, fine, png, error, present = []) =
         return;
     }
     $("models").hidden = true;
-    $("actions").hidden = $("paper").hidden = false;
-    $("title").textContent = t("识别结果", "OCR result");
-    $("versions").setAttribute("role", "tablist");
+    document.body.classList.add("capture");
+    document.querySelector(".heading").hidden = true;
+    document.querySelector("footer").prepend($("status"));
+    $("actions").hidden = $("paper").hidden = $("versions").hidden = false;
+    $("versions").setAttribute("aria-label", t("识别方式", "Recognition mode"));
     for (const id of Object.keys(names)) {
-        if (id === "quick" ? !quick : !fine) continue;
+        const installed = id === "quick" ? quick : fine;
         const tab = button($("versions"), label(id), () => select(id));
         tab.setAttribute("role", "tab");
         tab.setAttribute("aria-controls", "result");
         tab.id = id;
         tab.title = names[id];
+        tab.disabled = !installed;
+        if (!installed) {
+            add(tab, "span", t("未安装", "Not installed"));
+            tab.title += t(" · 请在设置 → 截图 → OCR 模型中安装", " · Install in Settings → Screenshot → OCR models");
+        }
         pages[id] = { tab, source: "", scroll: 0 };
     }
     $("result").setAttribute("role", "tabpanel");
@@ -117,7 +124,7 @@ window.ocrState = (useEnglish, capture, quick, fine, png, error, present = []) =
 };
 
 function select(id) {
-    if (current) pages[current].scroll = $("result").scrollTop;
+    if (current) pages[current].scroll = $("viewport").scrollTop;
     current = id;
     for (const [key, page] of Object.entries(pages)) page.tab.setAttribute("aria-selected", key === id);
     $("result").setAttribute("aria-labelledby", id);
@@ -132,13 +139,12 @@ function select(id) {
 $("versions").onkeydown = event => {
     if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
     const other = pages[current === "quick" ? "fine" : "quick"];
-    if (other) { other.tab.focus(); other.tab.click(); }
+    if (other && !other.tab.disabled) { other.tab.focus(); other.tab.click(); }
 };
 
 function render() {
     const page = pages[current];
     const text = page.source;
-    $("engine").textContent = names[current];
     $("count").textContent = text ? [...text].length + t(" 个字符", " characters") : "";
     $("format").disabled = $("copy").disabled = !text;
     $("format").setAttribute("aria-pressed", raw);
@@ -147,13 +153,17 @@ function render() {
     $("result").classList.toggle("raw", raw);
     if (raw) $("result").textContent = text;
     else $("result").innerHTML = markdown.render(text);
-    $("result").scrollTop = page.scroll;
+    $("viewport").scrollTop = page.scroll;
     if (page.error) status(page.error);
     else if (!text) status(t("正在本机识别…", "Recognizing locally…"), true);
-    else if (current === "quick" && pages.fine && !pages.fine.source)
-        status(pages.fine.pending ? t("精细识别中，可先复制快速结果。", "Detailed recognition running. Quick results are ready.")
-            : t("文字有遗漏？切换到「精细识别」重新读取原图。", "Missing text? Choose Detailed to read the original again."), pages.fine.pending);
-    else status(t("识别完成 · 仅在本机处理", "Complete · Processed locally"));
+    else if (current === "quick" && pages.fine.pending)
+        status(t("精细识别中，可先复制快速结果。", "Detailed recognition running. Quick results are ready."), true);
+    else status(names[current]);
+    if (text && !page.sized) {
+        page.sized = true;
+        const height = window.innerHeight - $("viewport").clientHeight + $("result").offsetHeight;
+        notifyHost({ action: "fit", height });
+    }
 }
 
 function finish(id, text, error) {

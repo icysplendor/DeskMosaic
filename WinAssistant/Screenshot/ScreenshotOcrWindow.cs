@@ -32,16 +32,18 @@ internal sealed class ScreenshotOcrWindow : Window
     private readonly bool english;
     private byte[]? image;
     private bool closed;
+    private double automaticHeight;
 
     private ScreenshotOcrWindow(byte[]? png, bool english)
     {
         image = png;
         this.english = english;
         Title = "OCR";
-        Width = 700;
-        Height = 520;
+        Width = png == null ? 700 : 560;
+        Height = png == null ? 520 : 320;
         MinWidth = 360;
-        MinHeight = 240;
+        MinHeight = png == null ? 240 : 176;
+        automaticHeight = Height;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Content = browser;
         Closed += (_, _) =>
@@ -141,6 +143,15 @@ internal sealed class ScreenshotOcrWindow : Window
                     break;
                 case "download" or "import" or "remove" when !installing && !recognizing:
                     await ManageAsync(body.GetProperty("action").GetString()!, body.GetProperty("group").GetString()!);
+                    break;
+                case "fit" when image != null && WindowState == WindowState.Normal:
+                    // A manually resized window keeps its chosen size across tab changes.
+                    if (Math.Abs(ActualHeight - automaticHeight) < 1 && Math.Abs(ActualWidth - 560) < 1)
+                    {
+                        double chrome = ActualHeight - browser.ActualHeight;
+                        double target = Math.Clamp(body.GetProperty("height").GetInt32(), 0, 480) + chrome;
+                        Height = automaticHeight = Math.Max(MinHeight, target);
+                    }
                     break;
                 case "recognize" when !recognizing && image is { } png:
                     await RecognizeAsync(png);

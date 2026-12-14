@@ -31,10 +31,11 @@ internal sealed class ScreenshotSession : IDisposable
     private const int CaptureRecordButtonIndex = 10;
     private const int DesktopButtonIndex = 11;
     private const int RecordingStopButtonIndex = 12;
-    private const int OcrButtonIndex = 12;
-    private int FinishButtonIndex => recording is null ? DesktopButtonIndex : CaptureRecordButtonIndex;
+    private const int OcrButtonIndex = 11;
+    private const int CaptureFinishButtonIndex = 12;
+    private int FinishButtonIndex => recording is null ? CaptureFinishButtonIndex : CaptureRecordButtonIndex;
     private int RecordButtonIndex => recording is null ? CaptureRecordButtonIndex : RecordingStopButtonIndex;
-    private int ToolbarButtonCount => (recording is null ? OcrButtonIndex : RecordingStopButtonIndex) + 1;
+    private const int ToolbarButtonCount = CaptureFinishButtonIndex + 1;
 
     private readonly IReadOnlyList<CapturedMonitor> monitors;
     private readonly IReadOnlyList<WindowCandidate> windowCandidates;
@@ -1391,12 +1392,12 @@ internal sealed class ScreenshotSession : IDisposable
                 case CaptureRecordButtonIndex:
                     StartRecording();
                     break;
+                case OcrButtonIndex when recording is null:
+                    RecognizeSelection();
+                    break;
                 case DesktopButtonIndex:
                     activeTool = null;
                     showsMoreColors = false;
-                    break;
-                case OcrButtonIndex when recording is null:
-                    RecognizeSelection();
                     break;
                 case RecordingStopButtonIndex:
                     EndRecording();
@@ -1459,10 +1460,10 @@ internal sealed class ScreenshotSession : IDisposable
             UndoButtonIndex => englishToolbar ? "Undo" : "撤销",
             SaveButtonIndex => englishToolbar ? "Save" : "保存",
             CaptureRecordButtonIndex when recording is null => englishToolbar ? "Record" : "录屏",
-            DesktopButtonIndex when recording is null => englishToolbar ? "Done" : "完成",
+            OcrButtonIndex when recording is null => "OCR",
+            CaptureFinishButtonIndex when recording is null => englishToolbar ? "Done" : "完成",
             CaptureRecordButtonIndex => englishToolbar ? "Finish" : "完成",
             DesktopButtonIndex => englishToolbar ? "Interact" : "操作桌面",
-            OcrButtonIndex when recording is null => "OCR",
             RecordingStopButtonIndex => englishToolbar ? "Stop" : "停止",
             _ => ""
         };
@@ -1472,7 +1473,9 @@ internal sealed class ScreenshotSession : IDisposable
     {
         CompactPaletteButtonIndex => 44,
         StrokeSizeButtonIndex => 48,
-        4 or DesktopButtonIndex => 66,
+        4 => 66,
+        CaptureFinishButtonIndex when recording is null => 66,
+        DesktopButtonIndex when recording is not null => 66,
         _ => englishToolbar ? 54 : 46
     };
 

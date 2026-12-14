@@ -16,7 +16,9 @@
     </svg>
     <h1 id="title">OCR</h1>
   </div>
+  <div id="versions" role="tablist" hidden></div>
   <div id="actions" class="row" hidden>
+    <button id="format" aria-pressed="false">Markdown</button>
     <button id="copy" class="primary" disabled></button>
   </div>
 </header>
@@ -24,12 +26,8 @@
   <div id="status" role="status" aria-live="polite">正在检查 OCR 模型…</div>
   <section id="models" hidden></section>
   <section id="paper" hidden>
-    <div class="tools row">
-      <div id="versions" class="row"></div>
-      <button id="format" aria-pressed="false">Markdown</button>
-    </div>
-    <article id="result" tabindex="0"></article>
-    <footer><span id="engine"></span><span id="count"></span></footer>
+    <div id="viewport"><article id="result" tabindex="0"></article></div>
+    <footer><span id="count"></span></footer>
   </section>
 </main>
 </body>

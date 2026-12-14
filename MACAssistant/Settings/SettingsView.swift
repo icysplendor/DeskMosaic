@@ -473,6 +473,7 @@ struct SettingsView: View {
                 Button(t("OCR 模型", "OCR models")) {
                     ScreenshotOCRWindow.show(english: settings.language == "en-US")
                 }
+                .buttonStyle(WaccPrimaryButtonStyle(accent: accent))
                 Button(t("开始框选截图", "Select region to capture")) { ScreenshotManager.shared.startCapture() }
                     .buttonStyle(WaccPrimaryButtonStyle(accent: accent))
             }

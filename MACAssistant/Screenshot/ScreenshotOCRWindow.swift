@@ -15,6 +15,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private var image: Data?
     private var page: URL?
     private var failed = false
+    private var resizedByUser = false
 
     static func show(png: Data? = nil, english: Bool) {
         do {
@@ -43,12 +44,12 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         models = catalog
         server = try ScreenshotOCRAssets(folder: assets, modelFiles: catalog.modelFiles)
         browser = WKWebView(frame: .zero)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 520),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: png == nil ? 700 : 560, height: png == nil ? 520 : 320),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
                               backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "OCR"
-        window.minSize = NSSize(width: 360, height: 240)
+        window.minSize = NSSize(width: 360, height: png == nil ? 240 : 176)
         window.delegate = self
         window.contentView = browser
         window.center()
@@ -75,6 +76,16 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         switch action {
         case "ready":
             withModels { try await self.showModelState() }
+        case "fit":
+            guard image != nil, !resizedByUser, let window, !window.isZoomed, !window.styleMask.contains(.fullScreen),
+                  let height = body["height"] as? Int else { return }
+            var frame = window.frame
+            let top = frame.maxY
+            let available = top - (window.screen?.visibleFrame.minY ?? frame.minY)
+            let chrome = frame.height - browser.bounds.height
+            frame.size.height = max(window.minSize.height, min(available, CGFloat(min(height, 480)) + chrome))
+            frame.origin.y = top - frame.height
+            window.setFrame(frame, display: true)
         case "recognize":
             recognize()
         case "download", "import", "remove":
@@ -241,6 +252,10 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         let alert = NSAlert()
         alert.messageText = english ? "Could not load OCR" : "无法加载 OCR"
         alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        resizedByUser = true
     }
 
     func windowWillClose(_ notification: Notification) {
