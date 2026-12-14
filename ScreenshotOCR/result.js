@@ -9,7 +9,6 @@ let english = false;
 let current;
 let raw = false;
 let copying;
-let downloadIndex;
 const t = (zh, en) => english ? en : zh;
 const label = id => id === "quick" ? t("快速识别", "Quick") : t("精细识别", "Detailed");
 
@@ -37,65 +36,79 @@ function button(parent, text, click, style) {
     return element;
 }
 
-function modelCard(id, installed, partial) {
+function modelCard(id, paths, external, busy, errors) {
     const quick = id === "quick";
     const card = add($("models"), "div", "", "model");
     const heading = add(card, "div", "", "row");
     add(heading, "h2", label(id));
     add(heading, "small", names[id] + (quick ? " · 31 MB" : " · 1.82 GB"));
-    const missing = partial ? t("文件不完整", "Incomplete") : t("未安装", "Not installed");
-    add(heading, "small", installed ? t("已安装", "Installed") : missing, installed ? "ready" : "");
-    add(card, "p", quick ? t("截图后优先使用，适合日常取字。", "Runs first for everyday screenshots.")
-        : t("小字或密集段落可用原图重新识别，耗时较长。", "Try the original image again for small or dense text. Takes longer."));
-    const actions = add(card, "div", "", "row");
-    const send = action => notifyHost({ action, group: id });
-    if (!installed) button(actions, t("下载模型", "Download"), () => send("download"), "primary");
-    button(actions, t("导入文件…", "Import files…"), () => send("import"));
-    if (installed || partial) {
-        button(actions, t("移除", "Remove"), () => {
-            actions.replaceChildren();
-            add(actions, "span", t("移除本机模型文件？", "Remove local model files?"));
-            button(actions, t("取消", "Cancel"), () => actions.replaceChildren(...original));
-            button(actions, t("确认移除", "Remove"), () => send("remove"), "danger");
-        }, "danger");
-        const original = [...actions.children];
+    const files = quick ? [["det.tar", t("文字检测", "Detection")], ["rec.tar", t("文字识别", "Recognition")]]
+        : [["vl", t("语言模型", "Language model")], ["vision", t("视觉编码器", "Vision projector")]];
+    for (const [asset, text] of files) {
+        const file = add(card, "div", "", "file");
+        file.id = asset;
+        const row = add(file, "div", "", "row");
+        const send = action => notifyHost({ action, asset });
+        const linked = external.includes(asset);
+        const path = paths[asset];
+        add(row, "strong", text);
+        const state = add(row, "small", path ? (linked ? t("本地文件", "Local file") : t("已安装", "Installed"))
+            : t("未安装", "Missing"), path ? "ready" : "");
+        state.title = path || "";
+        if (path) {
+            const remove = button(row, linked ? t("取消关联", "Unlink") : t("移除", "Remove"), () => {
+                if (linked) return send("unlink");
+                remove.hidden = true;
+                const confirm = add(file, "div", "", "row");
+                add(confirm, "span", t("删除应用下载的文件？", "Delete the downloaded file?"));
+                button(confirm, t("取消", "Cancel"), () => { confirm.remove(); remove.hidden = false; });
+                button(confirm, t("确认删除", "Delete"), () => send("remove"), "danger");
+            }, "link");
+        }
+        button(row, t("选择…", "Choose…"), () => send("choose"));
+        button(row, t("下载", "Download"), () => send("download"), "download");
+        const progress = add(file, "progress");
+        progress.max = 100;
+        progress.hidden = true;
+        progress.setAttribute("aria-label", text);
+        if (errors[asset]) add(file, "div", errors[asset], "danger");
+        if (asset in busy) window.ocrProgress(asset, busy[asset]);
     }
     const manual = add(card, "details");
     const site = quick ? t("百度飞桨", "PaddlePaddle") : t("魔搭社区", "ModelScope");
     add(manual, "summary", t("手动下载 · ", "Manual download · ") + site);
-    add(manual, "p", quick ? t("下载两个 .tar 文件后一起导入，无需解压。", "Import both .tar files without unpacking.")
-        : t("下载两个 .gguf 文件后一起导入。", "Download and import both .gguf files together."));
-    const links = quick ? [["det.tar", t("文字检测", "Detection")], ["rec.tar", t("文字识别", "Recognition")]]
-        : [["vl", t("语言模型", "Language model")], ["vision", t("视觉编码器", "Vision projector")]];
-    for (const [asset, text] of links) button(manual, text, () => notifyHost({ action: "source", asset }));
+    add(manual, "p", quick ? t("下载两个 .tar 文件，无需解压，逐行选择。", "Choose each .tar file without unpacking.")
+        : t("下载两个 .gguf 文件后逐行选择。", "Download both .gguf files and choose each on its row."));
+    for (const [asset, text] of files) button(manual, text, () => notifyHost({ action: "source", asset }));
 }
 
-window.ocrProgress = (group, step, index) => {
-    downloadIndex = index;
-    for (const control of $("models").querySelectorAll("button")) control.disabled = true;
-    status(label(group) + " · " + (step === "download"
-        ? t("正在下载并校验文件 ", "Downloading and verifying file ") + index + "/2"
-        : t("正在处理模型文件…", "Processing model files…")), true);
+window.ocrProgress = (asset, percent) => {
+    const file = $(asset);
+    if (!file) return;
+    file.querySelectorAll("button").forEach(control => control.disabled = true);
+    file.querySelector(".danger")?.remove();
+    const state = file.querySelector("small");
+    state.className = "";
+    state.textContent = percent < 0 || percent === 100 ? t("校验中…", "Verifying…")
+        : percent === 0 ? t("正在连接…", "Connecting…") : t("下载中", "Downloading");
+    const bar = file.querySelector("progress");
+    bar.hidden = false;
+    if (percent <= 0) bar.removeAttribute("value");
+    else bar.value = percent;
+    if (percent >= 0) file.querySelector(".download").textContent = percent + "%";
 };
 
-window.ocrPercent = (index, percent) => {
-    if (index !== downloadIndex) return;
-    $("percent")?.remove();
-    add($("status"), "span", "  ·  " + percent + "%").id = "percent";
-};
-
-window.ocrState = (useEnglish, capture, quick, fine, png, error, present = []) => {
-    downloadIndex = undefined;
+window.ocrState = (useEnglish, capture, quick, fine, png, paths, external, busy, errors) => {
     english = useEnglish;
     document.documentElement.lang = t("zh-CN", "en");
     $("models").replaceChildren();
-    if (!capture || (!quick && !fine) || error) {
+    if (!capture || (!quick && !fine)) {
         $("title").textContent = t("OCR 模型", "OCR models");
         $("models").hidden = false;
-        status(error || (capture ? t("安装任一模型后，自动识别本次截图。", "Install either model to read this screenshot.")
-            : t("模型按需下载，截图仅在本机处理。", "Models are optional. Screenshots stay on this device.")));
-        modelCard("quick", quick, present.includes("quick"));
-        modelCard("fine", fine, present.includes("fine"));
+        status(t("每个模型需要两个文件。「选择」直接使用原文件，请勿移动或删除。「下载」保存在应用数据目录。",
+            "Each model needs both files. Keep chosen files in place. Downloads are stored in app data."));
+        modelCard("quick", paths, external, busy, errors);
+        modelCard("fine", paths, external, busy, errors);
         return;
     }
     $("models").hidden = true;

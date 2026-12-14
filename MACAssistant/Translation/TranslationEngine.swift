@@ -182,9 +182,16 @@ private final class ModelDownloadProgress: NSObject, URLSessionDownloadDelegate,
     private let report: @Sendable (Int) -> Void
     private var lastPercent = -1
 
-    init(size: UInt64, report: @escaping @Sendable (Int) -> Void) {
+    private let staging: URL
+    private let completion: CheckedContinuation<URLResponse, Error>
+    private var moveError: Error?
+
+    init(size: UInt64, report: @escaping @Sendable (Int) -> Void, staging: URL,
+         completion: CheckedContinuation<URLResponse, Error>) {
         self.size = size
         self.report = report
+        self.staging = staging
+        self.completion = completion
     }
 
     // URLSession delivers these callbacks on its serial delegate queue.
@@ -197,7 +204,17 @@ private final class ModelDownloadProgress: NSObject, URLSessionDownloadDelegate,
         }
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
+        do { try FileManager.default.moveItem(at: location, to: staging) }
+        catch { moveError = error }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let failure = error ?? moveError { completion.resume(throwing: failure) }
+        else if let response = task.response { completion.resume(returning: response) }
+        else { completion.resume(throwing: URLError(.badServerResponse)) }
+    }
 }
 
 struct TranslationModelDownload: Sendable {
@@ -275,8 +292,6 @@ struct TranslationModelDownload: Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 3600
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
         let staging = directory.appendingPathComponent(".\(UUID().uuidString).part")
         defer { try? files.removeItem(at: staging) }
         do {
@@ -297,14 +312,30 @@ struct TranslationModelDownload: Sendable {
         return destination.path
 
         func download(from source: URL) async throws {
-            let delegate = progress.map { ModelDownloadProgress(size: size, report: $0) }
-            let (temporary, response) = try await session.download(from: source, delegate: delegate)
-            defer { try? files.removeItem(at: temporary) }
+            let response: URLResponse
+            if let progress {
+                // A delegate-owned download task reports bytes and moves the temporary file
+                // before URLSession deletes it. The settings window can close mid-download.
+                progress(0)
+                response = try await withCheckedThrowingContinuation { completion in
+                    let delegate = ModelDownloadProgress(size: size, report: progress, staging: staging, completion: completion)
+                    let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                    session.downloadTask(with: source).resume()
+                    session.finishTasksAndInvalidate()
+                }
+            } else {
+                let session = URLSession(configuration: config)
+                defer { session.finishTasksAndInvalidate() }
+                let (temporary, result) = try await session.download(from: source)
+                defer { try? files.removeItem(at: temporary) }
+                response = result
+                if (result as? HTTPURLResponse)?.statusCode == 200 { try files.moveItem(at: temporary, to: staging) }
+            }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
                 throw TranslationError("模型下载失败（HTTP \(status)）。", "Model download failed (HTTP \(status)).")
             }
-            try files.moveItem(at: temporary, to: staging)
+            progress?(100)
             guard try isVerified(staging) else {
                 try files.removeItem(at: staging)
                 throw TranslationError("下载文件的大小或 SHA-256 校验失败。", "The downloaded model failed size or SHA-256 verification.")

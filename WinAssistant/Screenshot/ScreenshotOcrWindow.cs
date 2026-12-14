@@ -14,6 +14,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
 using WinAssistant.Translation;
+using WinAssistant.Settings;
 
 namespace WinAssistant.Screenshot;
 
@@ -26,7 +27,12 @@ internal sealed class ScreenshotOcrWindow : Window
     private static readonly string ModelDirectory = Path.Combine(TranslationModelDownload.ModelDirectory, "ScreenshotOCR");
     private readonly CancellationTokenSource lifetime = new();
     private ModelArchive[] models = [];
-    private bool installing;
+    private static readonly Dictionary<string, int> Transfers = new();
+    private static readonly Dictionary<string, string> Errors = new();
+    private Dictionary<string, string> activePaths = new();
+    private int refresh;
+    private bool ready;
+    private bool showingResult;
     private bool recognizing;
     private readonly WebView2 browser = new();
     private readonly bool english;
@@ -101,7 +107,7 @@ internal sealed class ScreenshotOcrWindow : Window
                 {
                     if (models.FirstOrDefault(model => model.Group == "quick" && model.Asset == path) is { } model)
                     {
-                        var local = Path.Combine(ModelDirectory, model.Name);
+                        var local = activePaths.GetValueOrDefault(model.Asset);
                         if (File.Exists(local)) stream = File.OpenRead(local);
                     }
                     else if (resources.TryGetValue(path, out string? name))
@@ -139,10 +145,11 @@ internal sealed class ScreenshotOcrWindow : Window
             switch (body.GetProperty("action").GetString())
             {
                 case "ready":
+                    ready = true;
                     await ShowModelStateAsync();
                     break;
-                case "download" or "import" or "remove" when !installing && !recognizing:
-                    await ManageAsync(body.GetProperty("action").GetString()!, body.GetProperty("group").GetString()!);
+                case "download" or "choose" or "remove" or "unlink" when !showingResult:
+                    await ManageAsync(body.GetProperty("action").GetString()!, body.GetProperty("asset").GetString()!);
                     break;
                 case "fit" when image != null && WindowState == WindowState.Normal:
                     // A manually resized window keeps its chosen size across tab changes.
@@ -174,77 +181,90 @@ internal sealed class ScreenshotOcrWindow : Window
         }
     }
 
-    private ModelArchive[] Group(string group) => models.Where(model => model.Group == group).ToArray();
-
-    private async Task<bool> InstalledAsync(string group, bool verify)
+    private async Task ShowModelStateAsync()
     {
-        var files = Group(group);
-        if (files.Length != 2) return false;
-        foreach (var file in files)
+        if (!ready || closed || showingResult) return;
+        int generation = ++refresh;
+        var paths = new Dictionary<string, string>();
+        var external = new List<string>();
+        foreach (var model in models)
         {
-            if (!file.Download.HasExpectedSize(file.PathOnDisk)) return false;
-            if (verify && !await file.Download.IsVerifiedAsync(file.PathOnDisk, lifetime.Token)) return false;
+            var configured = ConfigurationStore.Shared.Configuration.OcrModelPaths.GetValueOrDefault(model.Asset);
+            var path = model.Download.HasExpectedSize(configured) ? configured! : model.PathOnDisk;
+            if (!model.Download.HasExpectedSize(path)) continue;
+            if (model.Group == "quick" && !await model.Download.IsVerifiedAsync(path, lifetime.Token)) continue;
+            paths[model.Asset] = path;
+            if (!path.Equals(model.PathOnDisk, StringComparison.OrdinalIgnoreCase)) external.Add(model.Asset);
         }
-        return true;
-    }
-
-    private async Task ShowModelStateAsync(string error = "")
-    {
-        // Don't read 1.82 GB to offer a tab. Verify the large files only before inference.
-        bool quick = await InstalledAsync("quick", true);
-        bool fine = await InstalledAsync("fine", false);
-        if (closed) return;
+        if (closed || generation != refresh) return;
+        activePaths = paths;
+        bool quick = paths.ContainsKey("det.tar") && paths.ContainsKey("rec.tar");
+        bool fine = paths.ContainsKey("vl") && paths.ContainsKey("vision");
+        showingResult = image != null && (quick || fine);
         var png = quick && image != null ? Convert.ToBase64String(image) : "";
-        var present = models.Where(file => File.Exists(file.PathOnDisk)).Select(file => file.Group).ToArray();
-        await InvokePageAsync("ocrState", english, image != null, quick, fine, png, error, present);
+        await InvokePageAsync("ocrState", english, image != null, quick, fine, png, paths, external, Transfers, Errors);
     }
 
     private Task InvokePageAsync(string method, params object[] arguments) =>
         closed ? Task.CompletedTask : browser.ExecuteScriptAsync($"window.{method}(...{JsonSerializer.Serialize(arguments)})");
 
-    private async Task ManageAsync(string action, string group)
+    private static void Report(string asset, int percent)
     {
-        var files = Group(group);
-        if (files.Length != 2) return;
-        installing = true;
+        if (!Transfers.ContainsKey(asset)) return;
+        Transfers[asset] = percent;
+        if (current is { ready: true, showingResult: false } window)
+            _ = window.InvokePageAsync("ocrProgress", asset, percent);
+    }
+
+    private async Task ManageAsync(string action, string asset)
+    {
+        var model = models.SingleOrDefault(m => m.Asset == asset);
+        if (model == null || !Transfers.TryAdd(asset, 0)) return;
+        Errors.Remove(asset);
         try
         {
-            if (action == "import")
+            string? path = null;
+            if (action == "choose")
             {
                 var picker = new OpenFileDialog
                 {
-                    Filter = group == "fine" ? "GGUF (*.gguf)|*.gguf" : "PP-OCR (*.tar)|*.tar",
-                    Multiselect = true
+                    Title = model.Name,
+                    Filter = model.Group == "fine" ? "GGUF (*.gguf)|*.gguf" : "PP-OCR (*.tar)|*.tar"
                 };
                 if (picker.ShowDialog(this) != true || closed) return;
-                await InvokePageAsync("ocrProgress", group, action, 0);
-                await ImportAsync(picker.FileNames, files);
+                Report(asset, -1);
+                if (!await model.Download.IsVerifiedAsync(picker.FileName, lifetime.Token))
+                    throw new InvalidDataException(english ? "Choose the matching model file." : "请选择此行对应的模型文件。");
+                path = picker.FileName;
             }
-            else
+            else if (action == "download")
             {
-                for (int i = 0; i < files.Length; i++)
-                {
-                    await InvokePageAsync("ocrProgress", group, action, i + 1);
-                    lifetime.Token.ThrowIfCancellationRequested();
-                    if (action == "remove") File.Delete(files[i].PathOnDisk);
-                    else
-                    {
-                        int index = i + 1;
-                        var progress = new Progress<int>(percent =>
-                        {
-                            if (installing && !closed) _ = InvokePageAsync("ocrPercent", index, percent);
-                        });
-                        await files[i].Download.DownloadAsync(progress, ModelDirectory, lifetime.Token);
-                    }
-                }
+                // Like translation downloads, the transfer outlives the settings window.
+                Report(asset, 0);
+                path = await model.Download.DownloadAsync(new Progress<int>(p => Report(asset, p)), ModelDirectory);
             }
-            await ShowModelStateAsync();
+            else if (action == "remove")
+            {
+                // Never delete a path supplied by the file picker.
+                File.Delete(model.PathOnDisk);
+            }
+            ConfigurationStore.Shared.Update(config =>
+            {
+                if (path == null) config.OcrModelPaths.Remove(asset);
+                else config.OcrModelPaths[asset] = path;
+            });
         }
-        catch (Exception error)
+        catch (OperationCanceledException) when (closed && action == "choose") { }
+        catch (Exception error) { Errors[asset] = error.Message; }
+        finally
         {
-            if (!closed) await ShowModelStateAsync(error.Message);
+            Transfers.Remove(asset);
+            if (current is { } window)
+            {
+                try { await window.ShowModelStateAsync(); }
+                catch (Exception error) { if (!window.closed) window.ShowLoadError(error.Message); }
+            }
         }
-        finally { installing = false; }
     }
 
     private async Task RecognizeAsync(byte[] png)
@@ -252,10 +272,13 @@ internal sealed class ScreenshotOcrWindow : Window
         recognizing = true;
         try
         {
-            if (!await InstalledAsync("fine", true))
-                throw new InvalidDataException(english ? "Reinstall PaddleOCR-VL-1.8 in OCR models." : "请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。");
-            string model = models.Single(m => m.Asset == "vl").PathOnDisk;
-            string projector = models.Single(m => m.Asset == "vision").PathOnDisk;
+            foreach (var file in models.Where(m => m.Group == "fine"))
+            {
+                if (!await file.Download.IsVerifiedAsync(activePaths[file.Asset], lifetime.Token))
+                    throw new InvalidDataException(english ? "Reinstall PaddleOCR-VL-1.8 in OCR models." : "请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。");
+            }
+            string model = activePaths["vl"];
+            string projector = activePaths["vision"];
             string text = await Task.Run(() => ReadImageAsync(model, projector, png, lifetime.Token), lifetime.Token);
             await InvokePageAsync("ocrFineResult", text, "");
         }
@@ -305,36 +328,6 @@ internal sealed class ScreenshotOcrWindow : Window
         response.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
         return json.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "";
-    }
-
-    private async Task ImportAsync(string[] paths, ModelArchive[] files)
-    {
-        var selected = new Dictionary<ModelArchive, string>();
-        foreach (string path in paths)
-        {
-            var model = files.FirstOrDefault(model => model.Size == new FileInfo(path).Length);
-            if (model is null || !await model.Download.IsVerifiedAsync(path, lifetime.Token))
-                throw new InvalidDataException(english ? $"Invalid OCR model archive: {Path.GetFileName(path)}"
-                    : $"模型文件大小或校验值不匹配：{Path.GetFileName(path)}");
-            selected[model] = path;
-        }
-        if (selected.Count != files.Length)
-            throw new InvalidDataException(english ? "Select both model files." : "请同时选择两个模型文件。");
-        Directory.CreateDirectory(ModelDirectory);
-        foreach (var (model, path) in selected)
-        {
-            var temporary = Path.Combine(ModelDirectory, $"{Guid.NewGuid():N}.part");
-            try
-            {
-                await using (var input = File.OpenRead(path))
-                await using (var output = File.Create(temporary))
-                    await input.CopyToAsync(output, lifetime.Token);
-                if (!await model.Download.IsVerifiedAsync(temporary, lifetime.Token))
-                    throw new InvalidDataException(model.Name);
-                File.Move(temporary, Path.Combine(ModelDirectory, model.Name), overwrite: true);
-            }
-            finally { File.Delete(temporary); }
-        }
     }
 
     private sealed record ModelArchive(string Asset, string Name, long Size, string Sha256, string PreferredURL, string FallbackURL)

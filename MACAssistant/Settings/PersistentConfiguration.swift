@@ -56,6 +56,7 @@ struct AppConfiguration: Codable, Equatable {
     var notebookQuickShortcut: KeyboardShortcut?
     var translationShortcut: KeyboardShortcut?
     var translationOptions = TranslationOptions()
+    var ocrModelPaths: [String: String] = [:]
     var screenshotShortcut: KeyboardShortcut?
     var screenshotAnnotationColor = "#FFFF0000"
     var screenshotStrokeWidth = 3.0
@@ -90,7 +91,7 @@ struct AppConfiguration: Codable, Equatable {
         case notebookLastShortcut
         case notebookQuickShortcut
         case translationShortcut
-        case translationOptions
+        case translationOptions, ocrModelPaths
         case screenshotShortcut
         case screenshotAnnotationColor
         case screenshotStrokeWidth
@@ -131,6 +132,7 @@ struct AppConfiguration: Codable, Equatable {
         notebookLastShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .notebookLastShortcut)
         notebookQuickShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .notebookQuickShortcut)
         translationShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .translationShortcut)
+        ocrModelPaths = try container.decodeIfPresent([String: String].self, forKey: .ocrModelPaths) ?? [:]
         translationOptions = try container.decodeIfPresent(TranslationOptions.self, forKey: .translationOptions) ?? TranslationOptions()
         screenshotShortcut = try container.decodeIfPresent(
             KeyboardShortcut.self,

@@ -13,6 +13,7 @@ internal sealed class AppConfiguration
     public HotKeyConfiguration? NotebookQuickHotKey { get; set; }
     public HotKeyConfiguration? TranslationHotKey { get; set; }
     public Translation.TranslationOptions Translation { get; set; } = new() { SourceLanguage = "Chinese" };
+    public Dictionary<string, string> OcrModelPaths { get; set; } = new();
     public ScreenshotDefaultsConfiguration ScreenshotDefaults { get; set; } = new();
     public RegionRecordingSettings RegionRecording { get; set; } = new();
     public bool LaunchAtLogin { get; set; }
@@ -152,6 +153,7 @@ internal sealed class ConfigurationStore
                 {
                     value.Version = 5;
                     value.Audio ??= new AppConfig { SilentStart = true };
+                    value.OcrModelPaths ??= new();
                     value.ScreenshotDefaults ??= new ScreenshotDefaultsConfiguration();
                     value.Audio.StartWithWindows = value.LaunchAtLogin;
                     value.Translation ??= new() { SourceLanguage = "Chinese" };

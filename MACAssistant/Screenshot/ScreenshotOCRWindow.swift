@@ -10,6 +10,11 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private let server: ScreenshotOCRAssets
     private let english: Bool
     private let models: ScreenshotOCRModels
+    private static var transfers: [String: Int] = [:]
+    private static var errors: [String: String] = [:]
+    private var ready = false
+    private var showingResult = false
+    private var activePaths: [String: String] = [:]
     private var modelWork: Task<Void, Never>?
     private var recognition: Task<Void, Never>?
     private var image: Data?
@@ -42,7 +47,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         self.english = english
         let catalog = try ScreenshotOCRModels(folder: assets)
         models = catalog
-        server = try ScreenshotOCRAssets(folder: assets, modelFiles: catalog.modelFiles)
+        server = try ScreenshotOCRAssets(folder: assets)
         browser = WKWebView(frame: .zero)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: png == nil ? 700 : 560, height: png == nil ? 520 : 320),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -75,7 +80,8 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
         switch action {
         case "ready":
-            withModels { try await self.showModelState() }
+            ready = true
+            refreshModels()
         case "fit":
             guard image != nil, !resizedByUser, let window, !window.isZoomed, !window.styleMask.contains(.fullScreen),
                   let height = body["height"] as? Int else { return }
@@ -88,36 +94,8 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             window.setFrame(frame, display: true)
         case "recognize":
             recognize()
-        case "download", "import", "remove":
-            guard let group = body["group"] as? String, ["quick", "fine"].contains(group),
-                  recognition == nil else { return }
-            withModels {
-                if action == "import" {
-                    guard let window = self.window else { return }
-                    let panel = NSOpenPanel()
-                    panel.allowedContentTypes = [UTType(filenameExtension: group == "fine" ? "gguf" : "tar") ?? .data]
-                    panel.allowsMultipleSelection = true
-                    guard await panel.beginSheetModal(for: window) == .OK else { return }
-                    try Task.checkCancellation()
-                    self.progress(group, action, 0)
-                    try await self.models.importFiles(panel.urls, group: group)
-                } else if action == "remove" {
-                    self.progress(group, action, 0)
-                    try await self.models.remove(group)
-                } else {
-                    for index in 0..<2 {
-                        try Task.checkCancellation()
-                        self.progress(group, action, index + 1)
-                        try await self.models.download(group, index: index) { [weak self] percent in
-                            Task { @MainActor in
-                                guard let self, self.modelWork != nil else { return }
-                                self.browser.evaluateJavaScript("window.ocrPercent(\(index + 1), \(percent))", completionHandler: nil)
-                            }
-                        }
-                    }
-                }
-                try await self.showModelState()
-            }
+        case "download", "choose", "remove", "unlink":
+            if let asset = body["asset"] as? String { manage(action, asset: asset) }
         case "source":
             if let asset = body["asset"] as? String, let url = models.sourceURL(for: asset) {
                 NSWorkspace.shared.open(url)
@@ -132,43 +110,85 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         }
     }
 
-    private func withModels(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard modelWork == nil else { return }
-        modelWork = Task {
-            defer { modelWork = nil }
+    private func manage(_ action: String, asset: String) {
+        guard !showingResult, let archive = models.archive(asset), Self.transfers[asset] == nil else { return }
+        Self.transfers[asset] = 0
+        Self.errors[asset] = nil
+        let catalog = models
+        Task { [weak self] in
+            defer {
+                Self.transfers[asset] = nil
+                Self.current?.refreshModels()
+            }
             do {
-                try await operation()
+                let path: String?
+                switch action {
+                case "choose":
+                    guard let window = self?.window else { return }
+                    let panel = NSOpenPanel()
+                    panel.title = archive.name
+                    panel.allowedContentTypes = [UTType(filenameExtension: archive.group == "fine" ? "gguf" : "tar") ?? .data]
+                    guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
+                    Self.report(asset, -1)
+                    try await catalog.verify(archive, url)
+                    path = url.path
+                case "download":
+                    Self.report(asset, 0)
+                    path = try await archive.download.install(in: catalog.directory) { percent in
+                        Task { @MainActor in Self.report(asset, percent) }
+                    }
+                case "remove":
+                    try await catalog.remove(archive)
+                    path = nil
+                case "unlink":
+                    path = nil
+                default: return
+                }
+                PersistentConfigurationStore.shared.update { $0.ocrModelPaths[asset] = path }
             } catch {
-                if !Task.isCancelled {
-                    do { try await showModelState(error.localizedDescription) }
-                    catch { showLoadError() }
+                if let issue = error as? TranslationError {
+                    Self.errors[asset] = Self.current?.english == true ? issue.english : issue.chinese
+                } else {
+                    Self.errors[asset] = error.localizedDescription
                 }
             }
         }
     }
 
-    private func showModelState(_ error: String = "") async throws {
-        let quick = try await models.isInstalled("quick", verify: true)
-        // Keep the full GGUF integrity check off the quick recognition path.
-        let fine = try await models.isInstalled("fine", verify: false)
-        let partial = await models.partialGroups()
-        try Task.checkCancellation()
-        browser.callAsyncJavaScript(
-            "window.ocrState(english, capture, quick, fine, png, detail, partial)",
-            arguments: ["english": english, "capture": image != nil, "quick": quick, "fine": fine,
-                        "png": quick ? (image?.base64EncodedString() ?? "") : "", "detail": error, "partial": partial],
-            in: nil, in: .page
-        ) { [weak self] result in
-            if case .failure = result { self?.showLoadError() }
-        }
+    private static func report(_ asset: String, _ percent: Int) {
+        guard transfers[asset] != nil else { return }
+        transfers[asset] = percent
+        guard let window = current, window.ready, !window.showingResult else { return }
+        window.browser.callAsyncJavaScript("window.ocrProgress(asset, percent)",
+            arguments: ["asset": asset, "percent": percent], in: nil, in: .page, completionHandler: nil)
     }
 
-    private func progress(_ group: String, _ action: String, _ index: Int) {
-        browser.callAsyncJavaScript(
-            "window.ocrProgress(group, action, index)",
-            arguments: ["group": group, "action": action, "index": index],
-            in: nil, in: .page, completionHandler: nil
-        )
+    private func refreshModels() {
+        guard ready, !showingResult else { return }
+        modelWork?.cancel()
+        modelWork = Task {
+            do {
+                let configured = PersistentConfigurationStore.shared.configuration.ocrModelPaths
+                let (paths, external) = try await models.resolve(configured)
+                try Task.checkCancellation()
+                activePaths = paths
+                let quick = paths["det.tar"] != nil && paths["rec.tar"] != nil
+                let fine = paths["vl"] != nil && paths["vision"] != nil
+                showingResult = image != nil && (quick || fine)
+                server.setModels(paths)
+                browser.callAsyncJavaScript(
+                    "window.ocrState(english, capture, quick, fine, png, paths, external, busy, errors)",
+                    arguments: ["english": english, "capture": image != nil, "quick": quick, "fine": fine,
+                                "png": quick ? (image?.base64EncodedString() ?? "") : "", "paths": paths,
+                                "external": external, "busy": Self.transfers, "errors": Self.errors],
+                    in: nil, in: .page
+                ) { [weak self] result in
+                    if case .failure = result { self?.showLoadError() }
+                }
+            } catch {
+                if !Task.isCancelled { showLoadError() }
+            }
+        }
     }
 
     private func recognize() {
@@ -178,7 +198,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             var text = ""
             var detail = ""
             do {
-                let files = try await models.verifiedVisionFiles()
+                let files = try await models.verifiedVisionFiles(activePaths)
                 text = try await readImage(image, model: files.model, projector: files.projector)
             } catch {
                 detail = error.localizedDescription
@@ -270,7 +290,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
 }
 
 private actor ScreenshotOCRModels {
-    private struct Archive: Decodable, Sendable {
+    struct Archive: Decodable, Sendable {
         let asset: String
         let name: String
         let size: UInt64
@@ -285,9 +305,8 @@ private actor ScreenshotOCRModels {
         }
     }
 
-    private let directory: URL
+    let directory: URL
     private let archives: [Archive]
-    let modelFiles: [String: URL]
 
     init(folder: URL) throws {
         let directory = try TranslationModelDownload.modelDirectory().appendingPathComponent("ScreenshotOCR", isDirectory: true)
@@ -295,78 +314,53 @@ private actor ScreenshotOCRModels {
                                                 from: Data(contentsOf: folder.appendingPathComponent("models.json")))
         self.directory = directory
         self.archives = archives
-        modelFiles = Dictionary(uniqueKeysWithValues: archives.filter { $0.group == "quick" }.map { ($0.asset, directory.appendingPathComponent($0.name)) })
     }
 
     nonisolated func sourceURL(for asset: String) -> URL? {
         archives.first { $0.asset == asset }?.preferredURL
     }
 
-    func partialGroups() -> [String] {
-        archives.compactMap {
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0.name).path) ? $0.group : nil
+    nonisolated func archive(_ asset: String) -> Archive? {
+        archives.first { $0.asset == asset }
+    }
+
+    func resolve(_ configured: [String: String]) throws -> ([String: String], [String]) {
+        var paths = [String: String]()
+        var external = [String]()
+        for file in archives {
+            let managed = directory.appendingPathComponent(file.name)
+            let url: URL
+            if let selected = configured[file.asset], file.download.hasExpectedSize(selected) {
+                url = URL(fileURLWithPath: selected)
+            } else { url = managed }
+            guard file.download.hasExpectedSize(url.path) else { continue }
+            if file.group == "quick", try !file.download.isVerified(url) { continue }
+            paths[file.asset] = url.path
+            if url.path != managed.path { external.append(file.asset) }
+        }
+        return (paths, external)
+    }
+
+    func verify(_ file: Archive, _ url: URL) throws {
+        guard try file.download.isVerified(url) else {
+            throw TranslationError("请选择此行对应的模型文件。", "Choose the matching model file.")
         }
     }
 
-    func isInstalled(_ group: String, verify: Bool) throws -> Bool {
-        let files = archives.filter { $0.group == group }
-        guard files.count == 2 else { return false }
-        return try files.allSatisfy {
-            let file = directory.appendingPathComponent($0.name)
-            return verify ? try $0.download.isVerified(file) : $0.download.hasExpectedSize(file.path)
+    func verifiedVisionFiles(_ paths: [String: String]) throws -> (model: String, projector: String) {
+        guard let model = paths["vl"], let projector = paths["vision"],
+              let language = archive("vl"), let vision = archive("vision"),
+              try language.download.isVerified(URL(fileURLWithPath: model)),
+              try vision.download.isVerified(URL(fileURLWithPath: projector)) else {
+            throw TranslationError("请重新选择或下载 PaddleOCR-VL-1.8。", "Choose or download PaddleOCR-VL-1.8 again.")
         }
+        return (model, projector)
     }
 
-    func verifiedVisionFiles() throws -> (model: String, projector: String) {
-        guard try isInstalled("fine", verify: true),
-              let model = archives.first(where: { $0.asset == "vl" }),
-              let projector = archives.first(where: { $0.asset == "vision" }) else {
-            throw TranslationError("请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。",
-                                   "Reinstall PaddleOCR-VL-1.8 in OCR models.")
-        }
-        return (directory.appendingPathComponent(model.name).path, directory.appendingPathComponent(projector.name).path)
-    }
-
-    func remove(_ group: String) throws {
-        for archive in archives where archive.group == group {
-            let path = directory.appendingPathComponent(archive.name)
-            if FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
-        }
-    }
-
-    func download(_ group: String, index: Int, progress: @escaping @Sendable (Int) -> Void) async throws {
-        let files = archives.filter { $0.group == group }
-        guard files.indices.contains(index) else { throw CocoaError(.fileReadCorruptFile) }
-        _ = try await files[index].download.install(in: directory, progress: progress)
-    }
-
-    func importFiles(_ urls: [URL], group: String) throws {
-        let candidates = archives.filter { $0.group == group }
-        let selected = try urls.map { url in
-            guard let archive = try candidates.first(where: { try $0.download.isVerified(url) }) else {
-                throw TranslationError("模型文件大小或校验值不匹配：\(url.lastPathComponent)",
-                                       "Invalid OCR model archive: \(url.lastPathComponent)")
-            }
-            return (archive, url)
-        }
-        guard Set(selected.map { $0.0.asset }).count == 2 else {
-            throw TranslationError("请同时选择两个模型文件。", "Select both model files.")
-        }
-        let files = FileManager.default
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        for (archive, url) in selected {
-            try Task.checkCancellation()
-            let temporary = directory.appendingPathComponent(".\(UUID().uuidString).part")
-            defer { try? files.removeItem(at: temporary) }
-            try files.copyItem(at: url, to: temporary)
-            guard try archive.download.isVerified(temporary) else { throw CocoaError(.fileReadCorruptFile) }
-            let destination = directory.appendingPathComponent(archive.name)
-            if files.fileExists(atPath: destination.path) {
-                _ = try files.replaceItemAt(destination, withItemAt: temporary)
-            } else {
-                try files.moveItem(at: temporary, to: destination)
-            }
-        }
+    func remove(_ archive: Archive) throws {
+        // Only managed downloads can be deleted. Chosen files are unlinked in settings.
+        let path = directory.appendingPathComponent(archive.name)
+        if FileManager.default.fileExists(atPath: path.path) { try FileManager.default.removeItem(at: path) }
     }
 }
 
@@ -374,18 +368,24 @@ private actor ScreenshotOCRModels {
 private final class ScreenshotOCRAssets: @unchecked Sendable {
     private let listener: NWListener
     private let folder: URL
-    private let modelFiles: [String: URL]
+    private var modelFiles: [String: URL] = [:]
     private let queue = DispatchQueue(label: "Screenshot OCR assets")
     // Restrict the loopback asset origin to this window's private URL path.
     private let prefix = "/\(UUID().uuidString)/"
     private var connections: [ObjectIdentifier: NWConnection] = [:]
 
-    init(folder: URL, modelFiles: [String: URL]) throws {
+    init(folder: URL) throws {
         self.folder = folder
-        self.modelFiles = modelFiles
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters, on: .any)
+    }
+
+    func setModels(_ paths: [String: String]) {
+        queue.async { [self] in
+            modelFiles = paths.filter { $0.key == "det.tar" || $0.key == "rec.tar" }
+                .mapValues { URL(fileURLWithPath: $0) }
+        }
     }
 
     func start(ready: @escaping @Sendable (URL?) -> Void) {
