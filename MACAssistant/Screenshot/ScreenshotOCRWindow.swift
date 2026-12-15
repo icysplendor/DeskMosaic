@@ -3,6 +3,24 @@ import Network
 import OSLog
 import UniformTypeIdentifiers
 import WebKit
+import Vision
+
+enum ScreenshotSystemOCR {
+    static func read(_ png: Data, english: Bool) throws -> String {
+        let request = VNRecognizeTextRequest()
+        // The accurate path supports Chinese on macOS 13. Do not spell-correct code.
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.automaticallyDetectsLanguage = true
+        let supported = try request.supportedRecognitionLanguages()
+        let languages = english ? ["en-US", "zh-Hans", "zh-Hant"] : ["zh-Hans", "en-US", "zh-Hant"]
+        let preferred = languages.filter { supported.contains($0) }
+        if !preferred.isEmpty { request.recognitionLanguages = preferred }
+        try Task.checkCancellation()
+        try VNImageRequestHandler(data: png, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
+}
 
 @MainActor
 final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler {
@@ -18,6 +36,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     private var showingResult = false
     private var activePaths: [String: String] = [:]
     private var modelWork: Task<Void, Never>?
+    private var systemResult: Task<String?, Never>?
     private var recognition: Task<Void, Never>?
     private var image: Data?
     private var page: URL?
@@ -87,6 +106,11 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
     }
 
     private func start() {
+        if let image {
+            systemResult = Task.detached(priority: .userInitiated) { [english] in
+                try? ScreenshotSystemOCR.read(image, english: english)
+            }
+        }
         startupTimeout = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 15_000_000_000)
             guard !Task.isCancelled, let self, !self.ready else { return }
@@ -202,23 +226,29 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         modelWork = Task {
             do {
                 let configured = PersistentConfigurationStore.shared.configuration.ocrModelPaths
-                let (paths, external) = try await models.resolve(configured)
+                let (paths, external) = try await models.resolve(configured, includeQuick: image == nil)
                 try Task.checkCancellation()
-                screenshotOCRLog.notice("OCR model check completed")
                 activePaths = paths
-                let quick = paths["det.tar"] != nil && paths["rec.tar"] != nil
                 let fine = paths["vl"] != nil && paths["vision"] != nil
-                showingResult = image != nil && (quick || fine)
-                server.setModels(paths)
-                browser.callAsyncJavaScript(
-                    "window.ocrState(english, capture, quick, fine, png, paths, external, busy, errors)",
-                    arguments: ["english": english, "capture": image != nil, "quick": quick, "fine": fine,
-                                "png": quick ? (image?.base64EncodedString() ?? "") : "", "paths": paths,
+                showingResult = image != nil
+                _ = try await browser.callAsyncJavaScript(
+                    "window.ocrState(english, capture, 'Apple Vision', fine, paths, external, busy, errors)",
+                    arguments: ["english": english, "capture": showingResult, "fine": fine, "paths": paths,
                                 "external": external, "busy": Self.transfers, "errors": Self.errors],
-                    in: nil, in: .page
-                ) { [weak self] result in
-                    if case .failure(let error) = result { self?.showLoadError(error.localizedDescription) }
+                    in: nil, contentWorld: .page)
+                guard let systemResult, let image else { return }
+                let text = await systemResult.value
+                try Task.checkCancellation()
+                var fallback = ""
+                if text == nil, let files = try? await models.verifiedFallback(configured) {
+                    server.setModels(files)
+                    fallback = image.base64EncodedString()
                 }
+                try Task.checkCancellation()
+                _ = try await browser.callAsyncJavaScript(
+                    "window.ocrSystemResult(text, unavailable, png)",
+                    arguments: ["text": text ?? "", "unavailable": text == nil, "png": fallback],
+                    in: nil, contentWorld: .page)
             } catch {
                 if !Task.isCancelled { showLoadError(error.localizedDescription) }
             }
@@ -323,6 +353,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
 
     func windowWillClose(_ notification: Notification) {
         startupTimeout?.cancel()
+        systemResult?.cancel()
         modelWork?.cancel()
         recognition?.cancel()
         browser.stopLoading()
@@ -368,10 +399,10 @@ private actor ScreenshotOCRModels {
         archives.first { $0.asset == asset }
     }
 
-    func resolve(_ configured: [String: String]) throws -> ([String: String], [String]) {
+    func resolve(_ configured: [String: String], includeQuick: Bool = true) throws -> ([String: String], [String]) {
         var paths = [String: String]()
         var external = [String]()
-        for file in archives {
+        for file in archives where includeQuick || file.group != "quick" {
             let managed = directory.appendingPathComponent(file.name)
             let url: URL
             if let selected = configured[file.asset], file.download.hasExpectedSize(selected) {
@@ -383,6 +414,12 @@ private actor ScreenshotOCRModels {
             if url.path != managed.path { external.append(file.asset) }
         }
         return (paths, external)
+    }
+
+    func verifiedFallback(_ configured: [String: String]) throws -> [String: String]? {
+        let (paths, _) = try resolve(configured)
+        guard paths["det.tar"] != nil, paths["rec.tar"] != nil else { return nil }
+        return paths
     }
 
     func verify(_ file: Archive, _ url: URL) throws {

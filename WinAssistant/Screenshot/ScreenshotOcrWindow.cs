@@ -35,6 +35,7 @@ internal sealed class ScreenshotOcrWindow : Window
     private bool failed;
     private bool showingResult;
     private bool recognizing;
+    private readonly Task<string?>? systemResult;
     private readonly WebView2 browser = new();
     private readonly bool english;
     private byte[]? image;
@@ -44,6 +45,7 @@ internal sealed class ScreenshotOcrWindow : Window
     private ScreenshotOcrWindow(byte[]? png, bool english)
     {
         image = png;
+        if (png != null) systemResult = Task.Run(() => WindowsQuickOcr.ReadAsync(png, english, lifetime.Token));
         this.english = english;
         Title = "OCR";
         Width = png == null ? 700 : 560;
@@ -198,8 +200,8 @@ internal sealed class ScreenshotOcrWindow : Window
         var external = new List<string>();
         foreach (var model in models)
         {
-            var configured = ConfigurationStore.Shared.Configuration.OcrModelPaths.GetValueOrDefault(model.Asset);
-            var path = model.Download.HasExpectedSize(configured) ? configured! : model.PathOnDisk;
+            if (image != null && model.Group == "quick") continue;
+            var path = ResolvePath(model);
             if (!model.Download.HasExpectedSize(path)) continue;
             if (model.Group == "quick" && !await model.Download.IsVerifiedAsync(path, lifetime.Token)) continue;
             paths[model.Asset] = path;
@@ -207,11 +209,43 @@ internal sealed class ScreenshotOcrWindow : Window
         }
         if (closed || generation != refresh) return;
         activePaths = paths;
-        bool quick = paths.ContainsKey("det.tar") && paths.ContainsKey("rec.tar");
         bool fine = paths.ContainsKey("vl") && paths.ContainsKey("vision");
-        showingResult = image != null && (quick || fine);
-        var png = quick && image != null ? Convert.ToBase64String(image) : "";
-        await InvokePageAsync("ocrState", english, image != null, quick, fine, png, paths, external, Transfers, Errors);
+        showingResult = image != null;
+        await InvokePageAsync("ocrState", english, showingResult, "Windows OCR", fine, paths, external, Transfers, Errors);
+        if (showingResult) await DeliverQuickResultAsync();
+    }
+
+    private async Task DeliverQuickResultAsync()
+    {
+        if (systemResult == null) return;
+        string? text = await systemResult;
+        if (closed || failed) return;
+        string fallback = "";
+        if (text == null && image is { } png)
+        {
+            try
+            {
+                foreach (var file in models.Where(m => m.Group == "quick"))
+                {
+                    var path = ResolvePath(file);
+                    if (!await file.Download.IsVerifiedAsync(path, lifetime.Token)) break;
+                    activePaths[file.Asset] = path;
+                }
+                if (activePaths.ContainsKey("det.tar") && activePaths.ContainsKey("rec.tar"))
+                    fallback = Convert.ToBase64String(png);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                Debug.WriteLine(error);
+            }
+        }
+        if (!closed) await InvokePageAsync("ocrSystemResult", text ?? "", text == null, fallback);
+    }
+
+    private static string ResolvePath(ModelArchive file)
+    {
+        var configured = ConfigurationStore.Shared.Configuration.OcrModelPaths.GetValueOrDefault(file.Asset);
+        return file.Download.HasExpectedSize(configured) ? configured! : file.PathOnDisk;
     }
 
     private Task InvokePageAsync(string method, params object[] arguments) =>

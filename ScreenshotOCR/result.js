@@ -1,9 +1,8 @@
-import { PaddleOCR } from "@paddleocr/paddleocr-js";
 import MarkdownIt from "markdown-it";
 
 const $ = id => document.getElementById(id);
 const markdown = new MarkdownIt({ breaks: true, html: false }).disable(["link", "image", "autolink"]);
-const names = { quick: "PP-OCRv6 Small", fine: "PaddleOCR-VL-1.8" };
+const names = { quick: "", fine: "PaddleOCR-VL-1.8" };
 const pages = {};
 let english = false;
 let current;
@@ -40,8 +39,8 @@ function modelCard(id, paths, external, busy, errors) {
     const quick = id === "quick";
     const card = add($("models"), "div", "", "model");
     const heading = add(card, "div", "", "row");
-    add(heading, "h2", label(id));
-    add(heading, "small", names[id] + (quick ? " · 31 MB" : " · 1.82 GB"));
+    add(heading, "h2", quick ? t("快速识别备用模型", "Quick recognition fallback") : label(id));
+    add(heading, "small", quick ? "PP-OCRv6 Small · 31 MB" : names[id] + " · 1.82 GB");
     const files = quick ? [["det.tar", t("文字检测", "Detection")], ["rec.tar", t("文字识别", "Recognition")]]
         : [["vl", t("语言模型", "Language model")], ["vision", t("视觉编码器", "Vision projector")]];
     for (const [asset, text] of files) {
@@ -98,17 +97,20 @@ window.ocrProgress = (asset, percent) => {
     if (percent >= 0) file.querySelector(".download").textContent = percent + "%";
 };
 
-window.ocrState = (useEnglish, capture, quick, fine, png, paths, external, busy, errors) => {
+window.ocrState = (useEnglish, capture, system, fine, paths, external, busy, errors) => {
+    names.quick = system;
     english = useEnglish;
     document.documentElement.lang = t("zh-CN", "en");
     $("models").replaceChildren();
-    if (!capture || (!quick && !fine)) {
+    if (!capture) {
         $("title").textContent = t("OCR 模型", "OCR models");
         $("models").hidden = false;
-        status(t("每个模型需要两个文件。「选择」直接使用原文件，请勿移动或删除。「下载」保存在应用数据目录。",
-            "Each model needs both files. Keep chosen files in place. Downloads are stored in app data."));
-        modelCard("quick", paths, external, busy, errors);
+        status(t("快速识别默认使用 " + system + "，无需下载飞桨模型。系统不可用时才使用备用模型。",
+            "Quick uses " + system + " by default. The optional fallback runs only if system OCR is unavailable."));
         modelCard("fine", paths, external, busy, errors);
+        modelCard("quick", paths, external, busy, errors);
+        add($("models"), "p", t("每个可选模型需要两个文件。「选择」直接使用原文件，请保留原路径。",
+            "Each optional model needs both files. Keep chosen files in place."));
         return;
     }
     $("models").hidden = true;
@@ -118,7 +120,7 @@ window.ocrState = (useEnglish, capture, quick, fine, png, paths, external, busy,
     $("actions").hidden = $("paper").hidden = $("versions").hidden = false;
     $("versions").setAttribute("aria-label", t("识别方式", "Recognition mode"));
     for (const id of Object.keys(names)) {
-        const installed = id === "quick" ? quick : fine;
+        const installed = id === "quick" || fine;
         const tab = button($("versions"), label(id), () => select(id));
         tab.setAttribute("role", "tab");
         tab.setAttribute("aria-controls", "result");
@@ -132,8 +134,7 @@ window.ocrState = (useEnglish, capture, quick, fine, png, paths, external, busy,
         pages[id] = { tab, source: "", scroll: 0 };
     }
     $("result").setAttribute("role", "tabpanel");
-    select(quick ? "quick" : "fine");
-    if (quick) runQuick(png);
+    select("quick");
 };
 
 function select(id) {
@@ -198,9 +199,24 @@ window.ocrCopyResult = success => {
     if (copying === current) status(success ? t("已复制 Markdown", "Markdown copied") : t("无法写入剪贴板", "Could not write to clipboard"));
 };
 
-async function runQuick(png) {
+window.ocrSystemResult = (text, unavailable, png) => {
+    if (!unavailable) return finish("quick", text);
+    if (png) {
+        names.quick = pages.quick.tab.title = "PP-OCRv6 Small";
+        if (current === "quick") status(t("系统识别不可用，正在使用备用模型…", "System OCR unavailable. Using fallback…"), true);
+        runFallback(png);
+        return;
+    }
+    const hint = names.quick === "Windows OCR"
+        ? t("请检查 Windows OCR 语言包，或在截图设置中下载备用模型。", "Check Windows OCR language packs or install the fallback in Screenshot settings.")
+        : t("请在截图设置中下载备用模型。", "Install the fallback in Screenshot settings.");
+    finish("quick", "", names.quick + t(" 不可用。", " unavailable. ") + hint);
+};
+
+async function runFallback(png) {
     let engine;
     try {
+        const { PaddleOCR } = await import("@paddleocr/paddleocr-js");
         engine = await PaddleOCR.create({
             worker: true,
             textDetectionModelName: "PP-OCRv6_small_det",

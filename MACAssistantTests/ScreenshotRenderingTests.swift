@@ -4,6 +4,21 @@ import XCTest
 
 final class ScreenshotRenderingTests: XCTestCase {
     @MainActor
+    func testVisionReadsScreenshotWithoutDownloadedModels() throws {
+        let size = NSSize(width: 720, height: 150)
+        let image = try XCTUnwrap(ScreenshotBitmapRenderer.render(pointSize: size, pixelWidth: 720, pixelHeight: 150) {
+            NSColor.white.setFill()
+            NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+            ("SCREENSHOT 2026" as NSString).draw(at: NSPoint(x: 32, y: 40), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 56, weight: .medium), .foregroundColor: NSColor.black
+            ])
+        })
+        let data = try XCTUnwrap(try representation(of: image).representation(using: .png, properties: [:]))
+        let text = try ScreenshotSystemOCR.read(data, english: true)
+        XCTAssertTrue(text.contains("2026"), "Unexpected Vision output: \(text)")
+    }
+
+    @MainActor
     func testOCRWindowFitsTheDisplayWhereTheToolbarWasClicked() {
         let left = NSRect(x: -1440, y: -200, width: 1440, height: 900)
         let frame = ScreenshotOCRWindow.centeredFrame(size: NSSize(width: 560, height: 320), in: left)
