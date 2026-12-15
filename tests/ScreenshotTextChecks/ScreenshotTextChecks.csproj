@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../WinAssistant/Screenshot/WindowsOcrText.cs" Link="WindowsOcrText.cs" />
     <Compile Include="../../WinAssistant/Screenshot/ScreenshotModels.cs" Link="ScreenshotModels.cs" />
     <Compile Include="../../WinAssistant/Screenshot/ScreenshotTextLayout.cs" Link="ScreenshotTextLayout.cs" />
   </ItemGroup>

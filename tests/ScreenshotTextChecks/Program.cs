@@ -9,6 +9,12 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        Assert(WindowsOcrText.CleanLine(" 中 文 识 别 ， 你 好 ！ ") == "中文识别，你好！", "Chinese OCR spacing");
+        Assert(WindowsOcrText.CleanLine("繁　體 字 與 Windows OCR 2026 年") == "繁體字與 Windows OCR 2026 年",
+            "Mixed OCR text must retain English spaces");
+        Assert(WindowsOcrText.CleanLine("姓 名  年 龄\t地 址") == "姓名  年龄\t地址", "OCR column spacing");
+        Assert(WindowsOcrText.CleanLine("# 第 一 章  A B  1 2") == "# 第一章  A B  1 2", "OCR Markdown spacing");
+
         var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         var limits = new Rect(-300, -100, 240, 500);
         var anchor = new Point(-290, -90);

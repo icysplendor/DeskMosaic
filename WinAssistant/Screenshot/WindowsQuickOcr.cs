@@ -41,7 +41,7 @@ internal static class WindowsQuickOcr
                 BitmapAlphaMode.Ignore, transform, ExifOrientationMode.IgnoreExifOrientation,
                 ColorManagementMode.DoNotColorManage).AsTask(token);
             var result = await engine.RecognizeAsync(bitmap).AsTask(token);
-            return string.Join("\n", result.Lines.Select(line => line.Text.Trim()).Where(line => line.Length > 0));
+            return string.Join("\n", result.Lines.Select(line => WindowsOcrText.CleanLine(line.Text)).Where(line => line.Length > 0));
         }
         catch (Exception error)
         {
