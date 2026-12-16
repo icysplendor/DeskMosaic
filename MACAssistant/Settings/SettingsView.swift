@@ -674,11 +674,15 @@ struct SettingsView: View {
                     Label(mouseScroll.hasAccessibilityPermission ? t("辅助功能权限已开启", "Accessibility permission granted") : t("需要辅助功能权限", "Accessibility permission required"), systemImage: mouseScroll.hasAccessibilityPermission ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(mouseScroll.hasAccessibilityPermission ? Color.green : Color.orange)
                     Spacer()
-                    Button(t("重新检查", "Check again")) { mouseScroll.refreshPermissionStatus() }
-                        .buttonStyle(WaccButtonStyle(surface: surface, line: line))
-                    if !mouseScroll.hasAccessibilityPermission {
-                        Button(t("前往系统设置…", "Open System Settings…")) { mouseScroll.openAccessibilitySettings() }
+                    Group {
+                        Button { mouseScroll.refreshPermissionStatus() } label: {
+                            Text(t("重新检查", "Check again")).frame(width: permissionButtonWidth)
+                        }
+                        Button { mouseScroll.openAccessibilitySettings() } label: {
+                            Text(t("前往系统设置…", "Open System Settings…")).frame(width: permissionButtonWidth)
+                        }
                     }
+                    .buttonStyle(WaccButtonStyle(surface: surface, line: line))
                 }
                 if let error = mouseScroll.startupError { Text(error).font(.caption).foregroundStyle(.secondary) }
             }
@@ -716,36 +720,49 @@ struct SettingsView: View {
         }
     }
 
+    private var permissionButtonWidth: CGFloat { settings.language == "en-US" ? 160 : 100 }
+
     private var generalPage: some View {
-        HStack(alignment: .top, spacing: 10) {
-            card {
-                Text(t("后台运行", "Background operation")).font(.headline)
-                settingToggle(t("启用音频功能", "Enable audio features"), t("关闭后完全停止音频设备访问与相关快捷键", "Completely stop audio device access and related hotkeys"), audio.isEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", Binding(get: { audio.isEnabled }, set: audio.setEnabled))
-                Divider()
-                settingToggle(t("登录时启动 DeskMosaic", "Launch DeskMosaic at sign-in"), t("登录后自动在菜单栏运行", "Run automatically in the menu bar after sign-in"), "power", Binding(get: { settings.launchesAtLogin }, set: settings.setLaunchAtLogin))
-                Divider()
-                settingToggle(t("启动时保持后台运行", "Start silently in the menu bar"), t("不自动打开设置窗口", "Do not open the settings window automatically"), "menubar.rectangle", Binding(get: { settings.silentStart }, set: settings.setSilentStart))
-                if let error = settings.loginItemError { Text(error).font(.callout).foregroundStyle(.red) }
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                card {
+                    Text(t("后台运行", "Background operation")).font(.headline)
+                    settingToggle(t("启用音频功能", "Enable audio features"), t("关闭后完全停止音频设备访问与相关快捷键", "Completely stop audio device access and related hotkeys"), audio.isEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill", Binding(get: { audio.isEnabled }, set: audio.setEnabled))
+                    Divider()
+                    settingToggle(t("登录时启动 DeskMosaic", "Launch DeskMosaic at sign-in"), t("登录后自动在菜单栏运行", "Run automatically in the menu bar after sign-in"), "power", Binding(get: { settings.launchesAtLogin }, set: settings.setLaunchAtLogin))
+                    Divider()
+                    settingToggle(t("启动时保持后台运行", "Start silently in the menu bar"), t("不自动打开设置窗口", "Do not open the settings window automatically"), "menubar.rectangle", Binding(get: { settings.silentStart }, set: settings.setSilentStart))
+                    if let error = settings.loginItemError { Text(error).font(.callout).foregroundStyle(.red) }
+                }
+                card {
+                    Text(t("界面外观", "Appearance")).font(.headline)
+                    HStack {
+                        Label(t("主题", "Theme"), systemImage: "circle.lefthalf.filled")
+                        Spacer()
+                        Picker("", selection: Binding(get: { settings.theme }, set: settings.setTheme)) {
+                            Text(t("浅色", "Light")).tag("Light")
+                            Text(t("深色", "Dark")).tag("Dark")
+                        }.frame(width: 150)
+                    }
+                    Divider()
+                    HStack {
+                        Label(t("语言", "Language"), systemImage: "globe")
+                        Spacer()
+                        Picker("", selection: Binding(get: { settings.language }, set: settings.setLanguage)) {
+                            Text("中文").tag("zh-CN")
+                            Text("English").tag("en-US")
+                        }.frame(width: 150)
+                    }
+                }
             }
             card {
-                Text(t("界面外观", "Appearance")).font(.headline)
+                Label(t("系统权限", "System permissions"), systemImage: "hand.raised").font(.headline)
+                Text(t("升级后权限失效？打开对应设置，在引导窗口中先重置旧授权，再拖入当前版本。", "If access stopped working after an update, open the guide, reset access, then drag in the current app."))
+                    .font(.caption).foregroundStyle(.secondary)
                 HStack {
-                    Label(t("主题", "Theme"), systemImage: "circle.lefthalf.filled")
-                    Spacer()
-                    Picker("", selection: Binding(get: { settings.theme }, set: settings.setTheme)) {
-                        Text(t("浅色", "Light")).tag("Light")
-                        Text(t("深色", "Dark")).tag("Dark")
-                    }.frame(width: 150)
-                }
-                Divider()
-                HStack {
-                    Label(t("语言", "Language"), systemImage: "globe")
-                    Spacer()
-                    Picker("", selection: Binding(get: { settings.language }, set: settings.setLanguage)) {
-                        Text("中文").tag("zh-CN")
-                        Text("English").tag("en-US")
-                    }.frame(width: 150)
-                }
+                    Button(t("屏幕录制…", "Screen Recording…")) { PermissionGuide.show(.screenCapture) }
+                    Button(t("辅助功能…", "Accessibility…")) { PermissionGuide.show(.accessibility) }
+                }.buttonStyle(WaccButtonStyle(surface: surface, line: line))
             }
         }
     }

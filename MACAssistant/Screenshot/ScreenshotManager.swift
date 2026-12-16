@@ -109,9 +109,8 @@ final class ScreenshotManager {
         alert.informativeText = "请在“系统设置 → 隐私与安全性 → 屏幕与系统音频录制”中允许 DeskMosaic，然后重新截图。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "取消")
-        if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
+        if alert.runModal() == .alertFirstButtonReturn {
+            PermissionGuide.show(.screenCapture)
         }
     }
 

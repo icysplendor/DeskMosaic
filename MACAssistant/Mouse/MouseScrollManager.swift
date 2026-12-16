@@ -44,10 +44,7 @@ final class MouseScrollManager: ObservableObject {
 
     func openAccessibilitySettings() {
         refreshPermissionStatus()
-        guard !hasAccessibilityPermission,
-              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        else { return }
-        NSWorkspace.shared.open(url)
+        PermissionGuide.show(.accessibility)
     }
 
     private func applyBehavior(_ requested: MouseScrollBehavior) -> Bool {
@@ -64,7 +61,7 @@ final class MouseScrollManager: ObservableObject {
         }
         guard eventTap.start() else {
             stop()
-            startupError = "辅助功能权限已开启，但无法创建滚轮监听器。请移除辅助功能列表中的旧“DeskMosaic”，重新添加当前应用后再试。"
+            startupError = "辅助功能权限已开启，但无法创建滚轮监听器。请在授权引导中重置旧授权，再拖入当前版本。"
             return false
         }
         eventTap.behavior = requested
@@ -75,6 +72,6 @@ final class MouseScrollManager: ObservableObject {
     }
 
     private var permissionRecoveryMessage: String {
-        "需要辅助功能权限。如果系统设置中已经开启，请先删除旧“DeskMosaic”条目，再通过“+”添加“应用程序”中的当前版本。CI 的临时签名会使 macOS 将更新后的应用视为新程序。"
+        "需要辅助功能权限。如果已经开启，请在授权引导中重置旧授权，再拖入当前版本。"
     }
 }
