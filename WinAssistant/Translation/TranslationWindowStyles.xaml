@@ -3,6 +3,25 @@
     <ResourceDictionary.MergedDictionaries>
         <ResourceDictionary Source="/Settings/SwitchStyles.xaml" />
     </ResourceDictionary.MergedDictionaries>
+    <SolidColorBrush x:Key="SwitchOffBrush" Color="#818997" />
+    <SolidColorBrush x:Key="SwitchOnBrush" Color="#00865B" />
+    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="FocusVisualStyle">
+            <Setter.Value>
+                <Style TargetType="Control">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate>
+                                <Border Margin="-3,0" CornerRadius="6" BorderThickness="1"
+                                        BorderBrush="{DynamicResource CaptionText}" />
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Style>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style TargetType="Button" x:Key="CaptionButton">
         <Setter Property="Background" Value="{DynamicResource CaptionSurface}" />
         <Setter Property="BorderBrush" Value="{DynamicResource CaptionLine}" />

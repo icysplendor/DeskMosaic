@@ -48,7 +48,8 @@ internal sealed class TranslationWindow : Window
     private readonly Button clear = new() { IsEnabled = false };
     private readonly CheckBox transcribeOnly = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly CheckBox recordAudio = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
-    private readonly Button advancedReview = new() { Margin = new Thickness(6, 0, 0, 0) };
+    private readonly CheckBox advancedReview = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+    private readonly Button setupReview = new() { Margin = new Thickness(6, 0, 0, 0) };
     private readonly Button outputs = new() { Margin = new Thickness(4, 0, 0, 0) };
     private HashSet<string>? selectedOutputs;
     private TranslationOptions? live;
@@ -291,26 +292,29 @@ internal sealed class TranslationWindow : Window
             ConfigurationStore.Shared.Update(config => config.Translation.RecordAudio = enabled);
         };
         actions.Children.Add(recordAudio);
-        advancedReview.Style = outputs.Style = (Style)Resources["CaptionToolbarButton"];
-        advancedReview.Padding = outputs.Padding = new Thickness(6, 0, 6, 0);
+        setupReview.Style = outputs.Style = (Style)Resources["CaptionToolbarButton"];
+        setupReview.Padding = outputs.Padding = new Thickness(6, 0, 6, 0);
         outputs.Click += (_, _) => ChooseOutputs();
         UpdateOutputs();
+        setupReview.Content = T("精细校准 · 去安装", "Refine · Set up");
+        ToolTipService.SetShowOnDisabled(setupReview, true);
+        setupReview.Click += (_, _) =>
+        {
+            Hide();
+            openSettings();
+        };
+        actions.Children.Add(setupReview);
+        advancedReview.Content = T("精细校准", "Refine");
         ToolTipService.SetShowOnDisabled(advancedReview, true);
         advancedReview.Click += (_, _) =>
         {
-            if (SessionOptions().SelectedMossModel.Length == 0)
-            {
-                Hide();
-                openSettings();
-                return;
-            }
+            bool enabled = advancedReview.IsChecked == true;
             ConfigurationStore.Shared.Update(config =>
             {
                 var options = config.Translation;
                 if (options.SelectedMossModel.Length == 0) return;
-                bool active = options.EnableCorrection && options.UsesMossReview;
-                options.ReviewModel = active ? "x-asr" : "moss";
-                if (!active) options.EnableCorrection = true;
+                options.ReviewModel = enabled ? "moss" : "x-asr";
+                if (enabled) options.EnableCorrection = true;
                 options.MultiSpeaker = false;
             });
             UpdateAdvancedReview(SessionOptions());
@@ -578,17 +582,17 @@ internal sealed class TranslationWindow : Window
         bool mossReady = options.SelectedMossModel.Length != 0;
 
         bool active = mossReady && options.EnableCorrection && options.UsesMossReview;
-        advancedReview.IsEnabled = session is null && audioFile is null;
-        advancedReview.Content = T("精细校准", "Refine") + " · " +
-            (!mossReady ? T("去安装", "Set up") : active ? T("开", "On") : T("关", "Off"));
-        advancedReview.Background = active ? (Brush)Resources["CaptionHighlight"] : (Brush)Resources["CaptionSurface"];
-        advancedReview.BorderBrush = active ? Accent : Line;
+        advancedReview.Visibility = mossReady ? Visibility.Visible : Visibility.Collapsed;
+        setupReview.Visibility = mossReady ? Visibility.Collapsed : Visibility.Visible;
+        advancedReview.IsEnabled = setupReview.IsEnabled = session is null && audioFile is null;
+        advancedReview.IsChecked = active;
         string help = T("每段说完后，MOSS 会重新听一遍，修正文字和说话人。\n", "MOSS rechecks words and speakers after each passage.\n") +
             (!mossReady ? T("请在设置 → 录写/翻译 → 段末复核下载 MOSS。", "Install MOSS in Settings → Transcribe / Translate → Second pass.")
             : audioFile is not null ? T("仅用于实时录写", "Live audio only")
             : session is not null ? T("请在开始前选择。", "Choose before starting.")
             : active ? T("点击切回普通复核", "Switch to standard review") : T("点击开启精细校准", "Enable refinement"));
-        advancedReview.ToolTip = help;
+        setupReview.ToolTip = advancedReview.ToolTip = help;
+        AutomationProperties.SetHelpText(setupReview, help);
         AutomationProperties.SetName(advancedReview, (string)advancedReview.Content);
         AutomationProperties.SetHelpText(advancedReview, help);
         AutomationProperties.SetItemStatus(advancedReview, active ? T("开启", "On") : T("关闭", "Off"));

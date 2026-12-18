@@ -477,6 +477,8 @@ private struct TranslationWindowView: View {
                     fileControl
                     toolbarDivider
                     sessionOptions
+                        .toggleStyle(.switch)
+                        .tint(Color(red: 0, green: 0.525, blue: 0.357))
                     toolbarDivider
                     sessionActions
                     sessionStatus
@@ -683,8 +685,6 @@ private struct TranslationWindowView: View {
         Toggle(t("仅记录", "Transcribe only"), isOn: Binding(get: { controller.transcribeOnly }, set: controller.changeMode))
             .help(controller.running && !controller.canTranslate ? t("请先安装文本翻译模型", "Install a translation model first")
                   : t("从下一段起只显示原文，不翻译", "Skip translation from the next passage"))
-            .toggleStyle(.switch)
-            .controlSize(.small)
             .fixedSize()
             .disabled(locked || (controller.running && !controller.canTranslate))
         Toggle(t("录音", "Record"), isOn: Binding(get: {
@@ -693,11 +693,9 @@ private struct TranslationWindowView: View {
             .help(controller.audioFile == nil
                   ? t("随时开关，每次录音单独保存到下载文件夹", "Each recording goes to a separate WAV in Downloads")
                   : t("导入音频时无法录音", "Recording is unavailable for imported audio"))
-            .toggleStyle(.switch)
-            .controlSize(.small)
             .fixedSize()
             .disabled(locked || controller.audioFile != nil)
-        advancedReviewButton
+        advancedReviewControl
     }
 
     private var sessionStatus: some View {
@@ -714,38 +712,37 @@ private struct TranslationWindowView: View {
         .accessibilityLabel(controller.status)
     }
 
-    private var advancedReviewButton: some View {
+    private var advancedReviewControl: some View {
         let options = settings.translationOptions
         let mossReady = !options.selectedMossModel.isEmpty
         let active = mossReady && options.enableCorrection && options.usesMossReview
         let label = t("精细校准", "Refine")
-        let state = !mossReady ? t("去安装", "Set up") : active ? t("开", "On") : t("关", "Off")
         let help = t("每段说完后，MOSS 会重新听一遍，修正文字和说话人。\n", "MOSS rechecks words and speakers after each passage.\n") +
             (!mossReady ? t("请在设置 → 录写/翻译 → 段末复核下载 MOSS。", "Install MOSS in Settings → Transcribe / Translate → Second pass.")
             : controller.audioFile != nil ? t("仅用于实时录写", "Live audio only")
             : controller.running ? t("请在开始前选择。", "Choose before starting.")
             : active ? t("点击切回普通复核", "Switch to standard review") : t("点击开启精细校准", "Enable refinement"))
-        return HStack(spacing: 0) {
-            Button {
-                var updated = settings.translationOptions
-                guard !updated.selectedMossModel.isEmpty else { controller.openSettings(); return }
-                updated.reviewModel = active ? "x-asr" : "moss"
-                if !active { updated.enableCorrection = true }
-                settings.setTranslationOptions(updated)
-            } label: {
-                Text(label + " · " + state)
-                    .padding(.horizontal, 6)
-                    .frame(height: Self.toolbarControlHeight)
-                    .background(active ? accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(active ? accent : line))
+        return Group {
+            if mossReady {
+                Toggle(label, isOn: Binding(get: { active }, set: { enabled in
+                    var updated = settings.translationOptions
+                    updated.reviewModel = enabled ? "moss" : "x-asr"
+                    if enabled { updated.enableCorrection = true }
+                    settings.setTranslationOptions(updated)
+                }))
+                .fixedSize()
+            } else {
+                Button { controller.openSettings() } label: {
+                    Text(label + " · " + t("去安装", "Set up"))
+                        .padding(.horizontal, 6)
+                        .frame(height: Self.toolbarControlHeight)
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line))
+                }
+                .buttonStyle(DeskPlainButtonStyle())
             }
-            .buttonStyle(DeskPlainButtonStyle())
-            .disabled(controller.running || controller.audioFile != nil)
-            .accessibilityLabel(label)
-            .accessibilityValue(Text(state))
-            .accessibilityHint(Text(help))
         }
-        .contentShape(Rectangle())
+        .disabled(controller.running || controller.audioFile != nil)
+        .accessibilityHint(Text(help))
         .help(help)
     }
 
