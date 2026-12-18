@@ -1100,6 +1100,10 @@ internal sealed partial class SettingsWindow : Window
         AddFile(T("流式说话人模型", "Streaming speaker model"), options.SelectedSpeakerModel, "GGUF (*.gguf)|*.gguf",
             TranslationModelDownload.OnlineSpeaker.Url, value => Save(item => item.OnlineSpeakerModel = value), model: TranslationModelDownload.OnlineSpeaker);
 
+        AddChoice(T("按输出设备分轨录音", "Record separate output tracks"),
+            [("off", T("关闭 · 混合电脑声音", "Off · Mix system audio")), ("on", T("开启 · 每台设备一个 WAV", "On · WAV per device"))],
+            options.SeparateOutputs ? "on" : "off", value => Save(item => item.SeparateOutputs = value == "on"));
+
         BeginSection(T("段末复核", "Second pass"));
         AddChoice(T("启用段末复核", "Enable second pass"),
             [("on", T("模型就绪时启用", "On when installed")), ("off", T("关闭", "Off"))],

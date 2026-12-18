@@ -7,7 +7,12 @@ final class StreamingRecognition {
     private var capture: TranslationAudioCapture?
     private var process: Process?
     private var fileDecoder: Process?
-    private var recording: TranslationRecording?
+    var sourceOnly = false
+    private var recording: RecordingSegments?
+    private var playback: PlaybackMixer?
+    func changeRecording(_ enabled: Bool) throws {
+        try playback?.changeRecording { try recording?.setEnabled(enabled) }
+    }
     private var finishCapture: (() -> Void)?
 
     func finishLiveInput() -> Bool {
@@ -27,10 +32,10 @@ final class StreamingRecognition {
         fileDecoder = nil
     }
 
-    func finishRecording() async throws -> URL? {
+    func finishRecording() async throws -> [URL] {
         let current = recording
         recording = nil
-        return try await current?.finish()
+        return try await current?.finish() ?? []
     }
 
     typealias Translate = (String, Bool, @MainActor (String) -> Void) async throws -> TranslationResult
@@ -160,22 +165,54 @@ final class StreamingRecognition {
             events.finish()
         }
         try Task.checkCancellation()
-        let recorder = try record ? TranslationRecording(
-            executable: helperURL,
-            stereo: options.systemAudio && options.microphone) : nil
+        sourceOnly = options.transcribeOnly
+        var devices: [AudioDeviceInfo] = []
+        if #available(macOS 14.2, *), options.systemAudio, options.outputIDs != nil || options.separateOutputs {
+            devices = try AudioManager.playbackOutputs().filter { options.outputIDs?.contains($0.id) ?? true }
+            guard !devices.isEmpty else {
+                throw TranslationError("请重新选择可用输出设备。", "Select an available output device.")
+            }
+        }
+        let separate = !devices.isEmpty && options.separateOutputs
+        let names = devices.enumerated().map { index, device in
+            "-\(index + 1)-" + String(device.name.prefix(40)).replacingOccurrences(of: "/", with: "_")
+        }
+        let recorder = RecordingSegments(executable: helperURL, stereo: !separate && options.systemAudio && options.microphone,
+            names: separate ? names + (options.microphone ? ["-Mic"] : []) : [""])
         recording = recorder
+        try recorder.setEnabled(record)
         let audio = StreamingAudioBuffer()
-        let send: (Data) -> Void = { data in
-            if let recorder, !recorder.append(data) {
+        let write: (Data, Int) -> Void = { data, index in
+            if !recorder.append(data, track: index) {
                 events.finish(throwing: TranslationRecordingError(message: TranslationError(
                     "录音写入速度跟不上。", "The audio recorder could not keep up.")))
             }
+        }
+        let send: (Data) -> Void = { data in
+            if !separate { write(data, 0) }
             if !audio.append(data) {
                 events.finish(throwing: TranslationError("暂存音频已满，语音识别跟不上。", "The audio buffer is full; recognition could not keep up."))
             }
         }
         let system = StreamingAudioPacketizer(source: 0, emit: send)
-        let microphone = StreamingAudioPacketizer(source: 1, emit: send)
+        let microphone = StreamingAudioPacketizer(source: 1) { packet in
+            if separate {
+                var mono = packet
+                mono[0] = 0
+                write(mono, names.count)
+            }
+            send(packet)
+        }
+        let mixer = PlaybackMixer(count: devices.count) { tracks, mix in
+            if separate {
+                for (index, samples) in tracks.enumerated() {
+                    write(StreamingAudioPacketizer.packet(samples), index)
+                }
+            }
+            send(StreamingAudioPacketizer.packet(mix))
+        }
+        playback = mixer
+        defer { playback = nil }
         let capture = TranslationAudioCapture(system: system.append, microphone: microphone.append) {
             diagnostic?.failure("audio_capture_failed", $0)
             events.finish(throwing: $0)
@@ -184,16 +221,22 @@ final class StreamingRecognition {
 
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "assistant.translation.streaming"))
         timer.schedule(deadline: .now() + .milliseconds(100), repeating: .milliseconds(100))
-        timer.setEventHandler { system.tick(); microphone.tick() }
+        timer.setEventHandler { system.tick(); microphone.tick(); mixer.tick() }
         timer.resume()
         defer {
             timer.cancel()
+            capture.stop()
+            mixer.tick(flush: true)
             audio.finish()
         }
         let mossPath = options.usesMossReview ? options.selectedMossModel : ""
         let mossReview = options.enableCorrection && !mossPath.isEmpty
         diagnostic?.write("audio_capture_starting system=\(options.systemAudio) microphone=\(options.microphone)")
-        do { try await capture.start(system: options.systemAudio, microphone: options.microphone) }
+        do {
+            try await capture.start(system: options.systemAudio, microphone: options.microphone, outputs: devices) {
+                mixer.append($1, index: $0)
+            }
+        }
         catch {
             diagnostic?.failure("audio_capture_start_failed", error)
             throw error
@@ -207,6 +250,7 @@ final class StreamingRecognition {
                 inputFinished = true
                 timer.cancel()
                 capture.stop()
+                mixer.tick(flush: true)
                 audio.finish()
             }
         }
@@ -321,11 +365,7 @@ final class StreamingRecognition {
 
         let translator = Task {
             guard let translationReady else { return }
-            do { try await translationReady() }
-            catch {
-                if !Task.isCancelled { events.finish(throwing: error) }
-                return
-            }
+            var translationStarted = false
             var updated = updates.makeAsyncIterator()
             var submitted = [TranslationCaption?](repeating: nil, count: 2)
             var completed = [TranslationCaption?](repeating: nil, count: 2)
@@ -333,6 +373,15 @@ final class StreamingRecognition {
             var lastRequest = [Double](repeating: -.infinity, count: 2)
             let previewInterval = Double(options.previewIntervalMs) / 1000
             while !Task.isCancelled {
+                if !translationStarted && (!pendingFinals.isEmpty || drafts.contains(where: { $0?.sourceOnly == false })) {
+                    do { try await translationReady() }
+                    catch {
+                        if !Task.isCancelled { events.finish(throwing: error) }
+                        return
+                    }
+                    translationStarted = true
+                    continue
+                }
                 if !pendingFinals.isEmpty {
                     var final = pendingFinals.removeFirst()
                     if !final.reviewTurns.isEmpty {
@@ -375,7 +424,7 @@ final class StreamingRecognition {
                 var nextDeadline: Double?
                 var chosen: Int?
                 for index in drafts.indices {
-                    guard let draft = drafts[index], submitted[index]?.id != draft.id ||
+                    guard let draft = drafts[index], !draft.sourceOnly, submitted[index]?.id != draft.id ||
                         submitted[index]?.source != draft.source ||
                         submitted[index]?.turnSources != draft.turnSources else { continue }
                     let newSentence = stableSentences[index].map { sentence in
@@ -534,8 +583,8 @@ final class StreamingRecognition {
                     corrected.endMs = endMs
                 }
                 diagnostic?.write("paragraph id=\(corrected.id) range_ms=\(startMs)-\(endMs) review=\(String(describing: corrected.review))")
-                if translationReady == nil || corrected.reviewTurns.isEmpty { caption(corrected) }
-                if translationReady != nil { queueFinal(corrected) }
+                if corrected.sourceOnly || translationReady == nil || corrected.reviewTurns.isEmpty { caption(corrected) }
+                if !corrected.sourceOnly && translationReady != nil { queueFinal(corrected) }
                 signal.yield(())
                 continue
             }
@@ -573,14 +622,15 @@ final class StreamingRecognition {
             let item = TranslationCaption(id: previous?.id ?? nextID, microphone: index == 1, source: source,
                                           translation: previous?.translation, sourceFinal: final, translationFinal: false, speakerID: speakerID,
                                           startMs: startMs, endMs: endMs, review: review,
-                                          cacheHitPercent: previous?.cacheHitPercent, turnSources: turnSources)
+                                          cacheHitPercent: previous?.cacheHitPercent, turnSources: turnSources,
+                                          sourceOnly: previous?.sourceOnly ?? sourceOnly)
             drafts[index] = final ? nil : item
             if let review { diagnostic?.write("paragraph id=\(item.id) range_ms=\(startMs)-\(endMs) review=\(review)") }
             caption(item)
             if let correctionID {
                 pendingCorrections[correctionID] = item
                 draftRequest?.cancel()
-            } else if translationReady != nil {
+            } else if !item.sourceOnly && translationReady != nil {
                 if final { queueFinal(item) }
                 else if let input = draftInput, input.id == item.id,
                         input.turns.dropLast() != item.turnSources.dropLast() { draftRequest?.cancel() }
@@ -956,9 +1006,88 @@ private final class StreamingAudioPacketizer: @unchecked Sendable {
     }
 
     private func send(_ samples: [Float]) {
+        emit(Self.packet(samples, source: source, rate: rate))
+    }
+
+    static func packet(_ samples: [Float], source: UInt32 = 0, rate: UInt32 = 48000) -> Data {
         let header = [source, rate, UInt32(samples.count)].map { $0.littleEndian }
         var packet = header.withUnsafeBytes { Data($0) }
         samples.withUnsafeBytes { packet.append(contentsOf: $0) }
-        emit(packet)
+        return packet
+    }
+}
+
+// HAL callbacks run on separate device clocks. Resample to 48 kHz and drain
+// equally sized blocks, filling gaps on inactive outputs with silence.
+private final class PlaybackMixer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queues: [[Float]]
+    private var positions: [Double]
+    private var next: TimeInterval?
+    private let emit: ([[Float]], [Float]) -> Void
+
+    init(count: Int, emit: @escaping ([[Float]], [Float]) -> Void) {
+        queues = Array(repeating: [], count: count)
+        positions = Array(repeating: 0, count: count)
+        self.emit = emit
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer, index: Int) {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0,
+              (8000...384000).contains(buffer.format.sampleRate) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if next == nil { next = ProcessInfo.processInfo.systemUptime + 0.1 }
+        let count = Int(buffer.format.channelCount)
+        let frames = Int(buffer.frameLength)
+        var position = positions[index]
+        while position < Double(frames) {
+            let i = Int(position)
+            var sum: Float = 0
+            for c in 0..<count {
+                let a = channels[c][i * buffer.stride]
+                let b = channels[c][min(i + 1, frames - 1) * buffer.stride]
+                sum += a + (b - a) * Float(position - Double(i))
+            }
+            queues[index].append(sum.isFinite ? sum / Float(count) : 0)
+            position += buffer.format.sampleRate / 48000
+        }
+        positions[index] = position - Double(frames)
+    }
+
+    func changeRecording(_ change: () throws -> Void) rethrows {
+        lock.lock()
+        defer { lock.unlock() }
+        drain(flush: true)
+        try change()
+    }
+
+    func tick(flush: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        drain(flush: flush)
+    }
+
+    private func drain(flush: Bool) {
+        guard var deadline = next else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - deadline > 5 { deadline = now }
+        while flush ? queues.contains(where: { !$0.isEmpty }) : now >= deadline {
+            var mix = [Float](repeating: 0, count: 960)
+            var tracks: [[Float]] = []
+            for i in queues.indices {
+                let length = min(960, queues[i].count)
+                var track = [Float](repeating: 0, count: 960)
+                for j in 0..<length {
+                    track[j] = queues[i][j]
+                    mix[j] += track[j]
+                }
+                queues[i].removeFirst(length)
+                tracks.append(track)
+            }
+            emit(tracks, mix.map { max(-1, min(1, $0)) })
+            deadline += 0.02
+        }
+        next = flush ? nil : deadline
     }
 }

@@ -22,6 +22,10 @@ struct AudioDeviceInfo: Identifiable, Equatable {
 final class AudioManager: ObservableObject {
     static let shared = AudioManager()
 
+    static func playbackOutputs() throws -> [AudioDeviceInfo] {
+        try CoreAudioController.enumerate(.output)
+    }
+
     @Published private(set) var outputs: [AudioDeviceInfo] = []
     @Published private(set) var inputs: [AudioDeviceInfo] = []
     @Published private(set) var lastError: String?

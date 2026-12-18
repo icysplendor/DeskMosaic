@@ -11,13 +11,13 @@ final class TranslationRecording: @unchecked Sendable {
     private let worker: Task<URL?, Error>
     private let process: Process
 
-    init(executable: URL, stereo: Bool, outputDirectory: URL? = nil) throws {
+    init(executable: URL, stereo: Bool, outputDirectory: URL? = nil, suffix: String = "") throws {
         let files = FileManager.default
         let directory = try outputDirectory ?? files.url(for: .downloadsDirectory, in: .userDomainMask,
                                                          appropriateFor: nil, create: true)
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "Live-translation-\(formatter.string(from: Date()))-\(UUID().uuidString)"
+        let name = "Live-translation-\(formatter.string(from: Date()))\(suffix)-\(UUID().uuidString)"
         let destination = directory.appendingPathComponent(name + ".wav")
         let temporary = directory.appendingPathComponent("." + name + ".part")
         let child = Process()
@@ -84,5 +84,61 @@ final class TranslationRecording: @unchecked Sendable {
         }
         defer { timeout.cancel() }
         return try await worker.value
+    }
+}
+
+final class RecordingSegments: @unchecked Sendable {
+    private let lock = NSLock()
+    private let executable: URL
+    private let stereo: Bool
+    private let names: [String]
+    private var tracks: [TranslationRecording] = []
+    private var saves: [Task<URL?, Error>] = []
+
+    init(executable: URL, stereo: Bool, names: [String]) {
+        self.executable = executable
+        self.stereo = stereo
+        self.names = names
+    }
+
+    func setEnabled(_ enabled: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if enabled {
+            guard tracks.isEmpty else { return }
+            do {
+                for name in names {
+                    tracks.append(try TranslationRecording(executable: executable, stereo: stereo, suffix: name))
+                }
+                return
+            } catch {
+                closeTracks()
+                throw error
+            }
+        }
+        closeTracks()
+    }
+
+    private func closeTracks() {
+        for track in tracks { saves.append(Task.detached { try await track.finish() }) }
+        tracks.removeAll()
+    }
+
+    func append(_ data: Data, track: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracks.isEmpty || tracks[track].append(data)
+    }
+
+    func finish() async throws -> [URL] {
+        try setEnabled(false)
+        var files: [URL] = []
+        var failure: Error?
+        for save in saves {
+            do { if let url = try await save.value { files.append(url) } }
+            catch { failure = error }
+        }
+        if let failure { throw failure }
+        return files
     }
 }

@@ -17,11 +17,11 @@ internal sealed class TranslationRecording
     private readonly string temporary;
     private readonly string destination;
 
-    internal TranslationRecording(Task<string> executable, bool stereo, string? outputDirectory = null)
+    internal TranslationRecording(Task<string> executable, bool stereo, string? outputDirectory = null, string suffix = "")
     {
         string directory = outputDirectory ?? DownloadsDirectory();
         Directory.CreateDirectory(directory);
-        string filename = $"Live-translation-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
+        string filename = $"Live-translation-{DateTime.Now:yyyyMMdd-HHmmss}{suffix}-{Guid.NewGuid():N}";
         destination = Path.Combine(directory, filename + ".wav");
         temporary = Path.Combine(directory, "." + filename + ".part");
         writer = Task.Run(() => WriteAsync(executable, stereo));
@@ -149,4 +149,39 @@ internal sealed class BufferedAudio<T>
     }
 
     internal void Complete() => queue.Writer.TryComplete();
+}
+
+internal sealed class RecordingSegments(Task<string> runtime, bool stereo, bool enabled, string? outputDirectory = null)
+{
+    private readonly Dictionary<string, TranslationRecording> tracks = new();
+    private readonly List<Task<string?>> saves = [];
+
+    internal void SetEnabled(bool value)
+    {
+        lock (tracks)
+        {
+            enabled = value;
+            if (value) return;
+            foreach (var track in tracks.Values) saves.Add(track.FinishAsync());
+            tracks.Clear();
+        }
+    }
+
+    internal void Append(byte[] packet, string name)
+    {
+        lock (tracks)
+        {
+            if (!enabled) return;
+            if (!tracks.TryGetValue(name, out var track))
+                tracks[name] = track = new TranslationRecording(runtime, stereo, outputDirectory, name);
+            track.Append(packet);
+        }
+    }
+
+    internal async Task FinishAsync(Action<string>? saved)
+    {
+        SetEnabled(false);
+        foreach (var path in await Task.WhenAll(saves))
+            if (path is not null) saved?.Invoke(path);
+    }
 }

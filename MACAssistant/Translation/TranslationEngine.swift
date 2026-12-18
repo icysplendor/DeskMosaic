@@ -26,6 +26,8 @@ struct TranslationOptions: Codable, Equatable {
     var transcribeOnly = false
     var twoWay = false
     var recordAudio = true
+    var separateOutputs = false
+    var outputIDs: Set<String>?
     var showSource = true
     var sourceFontSize = 13
     var targetFontSize = 19
@@ -34,7 +36,7 @@ struct TranslationOptions: Codable, Equatable {
         case streamingModel, additionalStreamingModels, translationModel, onlineSpeakerModel, llamaServer, compute, sourceLanguage, targetLanguage
         case lmtTranslationModel, useLmtTranslation, previewIntervalMs, correctionModel, enableCorrection, diagnosticsEnabled
         case reviewModel, mossModel
-        case microphone, microphoneFilter, microphonePause, systemAudio, recordAudio, showSource, sourceFontSize, targetFontSize
+        case microphone, microphoneFilter, microphonePause, systemAudio, recordAudio, separateOutputs, showSource, sourceFontSize, targetFontSize
     }
 
     private enum PreviousTranslationKeys: String, CodingKey { case multiSpeaker }
@@ -68,6 +70,7 @@ struct TranslationOptions: Codable, Equatable {
         microphonePause = try fields.decodeIfPresent(String.self, forKey: .microphonePause) ?? microphonePause
         microphone = try fields.decodeIfPresent(Bool.self, forKey: .microphone) ?? microphone
         systemAudio = try fields.decodeIfPresent(Bool.self, forKey: .systemAudio) ?? systemAudio
+        separateOutputs = try fields.decodeIfPresent(Bool.self, forKey: .separateOutputs) ?? false
         recordAudio = try fields.decodeIfPresent(Bool.self, forKey: .recordAudio) ?? recordAudio
         showSource = try fields.decodeIfPresent(Bool.self, forKey: .showSource) ?? showSource
         let sourceSize = try fields.decodeIfPresent(Int.self, forKey: .sourceFontSize) ?? sourceFontSize
@@ -452,6 +455,7 @@ struct TranslationCaption: Identifiable, Equatable {
     var reviewTurns: [TranslationCaption] = []
     var turnSources: [String] = []
     var speakerWithinParagraph = false
+    var sourceOnly = false
 
     static func splitTurns(_ source: Substring, offsets: [Int]) -> [String] {
         guard !offsets.isEmpty else { return [] }
@@ -478,7 +482,7 @@ struct TranslationCaption: Identifiable, Equatable {
             guard text.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
             turns.append(TranslationCaption(id: turns.count, microphone: microphone, source: text,
                 translation: nil, translationFinal: false, speakerID: abs(speaker), startMs: start, endMs: end,
-                review: .mossReviewed, speakerWithinParagraph: speaker >= 0))
+                review: .mossReviewed, speakerWithinParagraph: speaker >= 0, sourceOnly: sourceOnly))
         }
         var merged: [TranslationCaption] = []
         for turn in turns.sorted(by: { ($0.startMs, $0.id) < ($1.startMs, $1.id) }) {
@@ -523,6 +527,9 @@ final class TranslationEngine {
         processes.removeAll()
     }
 
+    func changeRecording(_ enabled: Bool) throws { try streamingRecognition?.changeRecording(enabled) }
+    func changeMode(_ sourceOnly: Bool) { streamingRecognition?.sourceOnly = sourceOnly }
+
     func finishLiveInput() -> Bool { streamingRecognition?.finishLiveInput() == true }
 
     func run(options: TranslationOptions, capturing: () -> Void, status: @escaping (String?) -> Void,
@@ -556,7 +563,7 @@ final class TranslationEngine {
         let recognition = StreamingRecognition()
         streamingRecognition = recognition
         defer { stop() }
-        if options.transcribeOnly {
+        if options.transcribeOnly && (audioFile != nil || options.selectedTranslationModel.isEmpty) {
             try await runRecognition(captureStarted: capturing, translationReady: nil, translate: nil)
             return
         }
@@ -580,8 +587,8 @@ final class TranslationEngine {
 
         let selectedTarget = options.selectedTargetLanguage
         let sourceLanguage = options.selectedSourceLanguage
-        try await runRecognition(captureStarted: {
-            capturing()
+        func startTranslation() {
+            guard llamaStartup == nil else { return }
             llamaStartup = Task {
                 diagnostic?.write("translation_executable_resolving")
                 let llamaPath = try executable(options.llamaServer, named: "llama-server", fallbackName: "llama")
@@ -590,7 +597,12 @@ final class TranslationEngine {
                     arguments: ["--api-key", key, "--ctx-size", "1024", "--parallel", "1", "--no-webui", "--poll", "0"],
                     useBundledMetal: llamaPath == bundled, mode: options.compute, command: llamaCommand, diagnostic: diagnostic)
             }
+        }
+        try await runRecognition(captureStarted: {
+            capturing()
+            if !options.transcribeOnly { startTranslation() }
         }, translationReady: {
+            startTranslation()
             guard let llamaStartup else { throw CancellationError() }
             let server = try await llamaStartup.value
             try Task.checkCancellation()
@@ -644,10 +656,10 @@ final class TranslationEngine {
             var sessionError: Error?
             do {
                 try await recognition.run(options: options, model: model, archive: options.path(for: model),
-                                          record: recordingSaved != nil, capturing: captureStarted, ready: { status(nil) },
+                                          record: recordingSaved != nil && options.recordAudio, capturing: captureStarted, ready: { status(nil) },
                                           translationReady: translationReady, caption: caption, translate: translate, diagnostic: diagnostic)
             } catch { sessionError = error }
-            if let saved = try await recognition.finishRecording() { recordingSaved?(saved) }
+            for saved in try await recognition.finishRecording() { recordingSaved?(saved) }
             if let sessionError { throw sessionError }
         }
 

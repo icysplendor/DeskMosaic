@@ -4,14 +4,20 @@ namespace WinAssistant.Audio.Core;
 
 internal static class TranslationAudioCapture
 {
+    internal static IReadOnlyList<Models.AudioDeviceInfo> Outputs()
+    {
+        using var manager = new AudioDeviceManager();
+        return manager.Enumerate(Models.AudioDeviceKind.Output);
+    }
+
     private const uint Loopback = 0x00020000;
     private const uint SilentBuffer = 2;
 
-    internal static Task Start(bool microphone, Action<float[], int> receive, Action tick, Action started, CancellationToken token) =>
-        Task.Factory.StartNew(() => Capture(microphone, receive, tick, started, token), token,
+    internal static Task Start(string? outputId, Action<float[], int> receive, Action tick, Action started, CancellationToken token) =>
+        Task.Factory.StartNew(() => Capture(outputId, receive, tick, started, token), token,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private static void Capture(bool microphone, Action<float[], int> receive, Action tick, Action started, CancellationToken token)
+    private static void Capture(string? outputId, Action<float[], int> receive, Action tick, Action started, CancellationToken token)
     {
         var enumerator = (IMMDeviceEnumerator)(object)new MMDeviceEnumeratorComObject();
         object? endpoint = null;
@@ -21,8 +27,11 @@ internal static class TranslationAudioCapture
         IAudioClient? running = null;
         try
         {
-            Check(enumerator.GetDefaultAudioEndpoint(microphone ? EDataFlow.Capture : EDataFlow.Render,
-                ERole.Multimedia, out var devicePointer));
+            bool microphone = outputId is null;
+            nint devicePointer;
+            Check(outputId is null
+                ? enumerator.GetDefaultAudioEndpoint(EDataFlow.Capture, ERole.Multimedia, out devicePointer)
+                : enumerator.GetDevice(outputId, out devicePointer));
             try { endpoint = Marshal.GetObjectForIUnknown(devicePointer); }
             finally { Marshal.Release(devicePointer); }
             var id = typeof(IAudioClient).GUID;
@@ -39,8 +48,8 @@ internal static class TranslationAudioCapture
             if (channels <= 0 || sampleRate <= 0 || alignment < channels * (bits / 8) ||
                 !(tag == 3 && bits == 32 || tag == 1 && bits is 16 or 24 or 32))
                 throw new InvalidOperationException("Unsupported WASAPI audio format.");
-            // WASAPI playback loopback captures the default render endpoint without screen capture.
-            // macOS uses ScreenCaptureKit for the corresponding playback source.
+            // WASAPI playback loopback captures one selected render endpoint without screen capture.
+            // macOS uses Core Audio taps or a single ScreenCaptureKit mix.
             Check(client.Initialize(0, microphone ? 0u : Loopback, 1_000_000, 0, format, 0));
             id = typeof(IAudioCaptureClient).GUID;
             Check(client.GetService(ref id, out captureObject));

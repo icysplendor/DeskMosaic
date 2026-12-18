@@ -49,8 +49,10 @@ internal sealed class TranslationWindow : Window
     private readonly CheckBox transcribeOnly = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly CheckBox recordAudio = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     private readonly Button advancedReview = new() { Margin = new Thickness(6, 0, 0, 0) };
-    private readonly System.Windows.Shapes.Path reviewGlyph = new() { Width = 15, Height = 15, Stretch = Stretch.Uniform,
-        StrokeThickness = 1.35, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+    private readonly Button outputs = new() { Margin = new Thickness(4, 0, 0, 0) };
+    private HashSet<string>? selectedOutputs;
+    private TranslationOptions? live;
+    private readonly List<string> changes = [];
     private readonly CheckBox showSource = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox audioSource = new() { Width = 112, VerticalAlignment = VerticalAlignment.Center };
     private readonly ComboBox sourceLanguage = new() { Width = 94, SelectedValuePath = "Tag" };
@@ -82,7 +84,7 @@ internal sealed class TranslationWindow : Window
         Title = T("录写/翻译", "Transcribe / Translate");
         Width = 820;
         Height = 490;
-        MinWidth = 700;
+        MinWidth = ConfigurationStore.Shared.Configuration.Audio.Language == "en-US" ? 900 : 780;
         MinHeight = 310;
         FontSize = 13;
         Topmost = true;
@@ -107,7 +109,7 @@ internal sealed class TranslationWindow : Window
         };
         Closing += async (_, args) =>
         {
-            if (!recordingSession) { Stop(); return; }
+            if (session is null) return;
             args.Cancel = true;
             await StopAndWaitAsync();
             if (IsVisible) Close();
@@ -193,6 +195,7 @@ internal sealed class TranslationWindow : Window
         audioSource.SelectionChanged += (_, _) =>
         {
             int index = audioSource.SelectedIndex;
+            outputs.Visibility = index is 0 or 2 ? Visibility.Visible : Visibility.Collapsed;
             if (index < 0 || session is not null || changingSource) return;
             if (index == ImportSource)
             {
@@ -242,6 +245,7 @@ internal sealed class TranslationWindow : Window
         DockPanel.SetDock(sessionBar, Dock.Top);
         root.Children.Insert(0, sessionBar);
         actions.Children.Add(audioSource);
+        actions.Children.Add(outputs);
         StyleToolbarIcon(fileNotice, "\uE8E5", T("更换音频文件", "Change audio file"));
         fileNotice.Margin = new Thickness(4, 0, 0, 0);
         fileNotice.Click += (_, _) => ChooseAudioFile();
@@ -251,22 +255,55 @@ internal sealed class TranslationWindow : Window
         toolbar.Children.Add(swapLanguages);
         toolbar.Children.Add(targetLanguage);
         toolbar.Children.Add(ToolbarDivider());
+        ToolTipService.SetShowOnDisabled(transcribeOnly, true);
         transcribeOnly.Foreground = Foreground;
         transcribeOnly.Content = T("仅记录", "Transcribe only");
         transcribeOnly.ToolTip = T("仅记录原文字幕", "Record source captions only");
-        transcribeOnly.Click += (_, _) => UpdateLanguageControls();
+        transcribeOnly.Click += (_, _) =>
+        {
+            if (live is not null)
+            {
+                live.TranscribeOnly = transcribeOnly.IsChecked == true;
+                sourceOnlySession &= live.TranscribeOnly;
+                LogChange(transcribeOnly);
+            }
+            UpdateLanguageControls();
+        };
         actions.Children.Add(transcribeOnly);
         recordAudio.Foreground = Foreground;
         recordAudio.Content = T("录音", "Record");
         ToolTipService.SetShowOnDisabled(recordAudio, true);
         recordAudio.Click += (_, _) =>
-            ConfigurationStore.Shared.Update(config => config.Translation.RecordAudio = recordAudio.IsChecked == true);
+        {
+            bool enabled = recordAudio.IsChecked == true;
+            if (live is not null)
+            {
+                try { live.ChangeRecording?.Invoke(enabled); }
+                catch (Exception error)
+                {
+                    recordAudio.IsChecked = recordingSession;
+                    MessageBox.Show(this, error.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+                recordingSession = enabled;
+                LogChange(recordAudio);
+            }
+            ConfigurationStore.Shared.Update(config => config.Translation.RecordAudio = enabled);
+        };
         actions.Children.Add(recordAudio);
-        StyleToolbarIcon(advancedReview, "\uE73E", T("高级复核", "Advanced review"));
-        advancedReview.Content = reviewGlyph;
+        advancedReview.Style = outputs.Style = (Style)Resources["CaptionToolbarButton"];
+        advancedReview.Padding = outputs.Padding = new Thickness(6, 0, 6, 0);
+        outputs.Click += (_, _) => ChooseOutputs();
+        UpdateOutputs();
         ToolTipService.SetShowOnDisabled(advancedReview, true);
         advancedReview.Click += (_, _) =>
         {
+            if (SessionOptions().SelectedMossModel.Length == 0)
+            {
+                Hide();
+                openSettings();
+                return;
+            }
             ConfigurationStore.Shared.Update(config =>
             {
                 var options = config.Translation;
@@ -439,7 +476,7 @@ internal sealed class TranslationWindow : Window
         status.Text = text;
         statusIndicator.Background = failed || (listening && recordingSession) ? ColorBrush("#B33D42")
             : listening ? ColorBrush("#20A765") : Muted;
-        status.ToolTip = statusIndicator.ToolTip = details ?? text;
+        status.ToolTip = statusIndicator.ToolTip = string.Join("\n", changes.Prepend(details ?? text));
         AutomationProperties.SetName(statusIndicator, text);
         if (captions.Children.Count == 0)
             empty.Text = speechReady && listening ? T("等待语音…", "Waiting for speech…") : text;
@@ -447,15 +484,68 @@ internal sealed class TranslationWindow : Window
 
     private static Brush ColorBrush(string hex) => (Brush)new BrushConverter().ConvertFromString(hex)!;
 
+    private string LiveLabel() => recordingSession ? T("正在录音", "Recording")
+        : live?.TranscribeOnly == true ? T("正在记录原文", "Transcribing")
+        : twoWaySession ? T("正在互译", "Two-way") : T("正在监听", "Listening");
+
+    private void LogChange(CheckBox control)
+    {
+        changes.Add($"[{DateTime.Now:HH:mm:ss}] {control.Content} · {(control.IsChecked == true ? T("开", "On") : T("关", "Off"))}");
+        SetStatus(LiveLabel(), listening: true);
+        export.IsEnabled = true;
+    }
+
+    private void UpdateOutputs()
+    {
+        outputs.Content = (selectedOutputs is null ? T("全部输出", "All outputs") : T($"输出 {selectedOutputs.Count}", $"{selectedOutputs.Count} outputs")) + " ▾";
+        outputs.ToolTip = T("选择要监听的播放设备，可多选", "Select one or more playback devices");
+    }
+
+    private void ChooseOutputs()
+    {
+        try
+        {
+            var devices = Audio.Core.TranslationAudioCapture.Outputs();
+            var menu = new ContextMenu { PlacementTarget = outputs, Placement = PlacementMode.Bottom };
+            var all = new MenuItem { Header = T("全部输出", "All outputs"), IsChecked = selectedOutputs is null };
+            all.Click += (_, _) => { selectedOutputs = null; UpdateOutputs(); };
+            menu.Items.Add(all);
+            foreach (var device in devices)
+            {
+                var entry = new MenuItem { Header = device.Name, IsCheckable = true,
+                    IsChecked = selectedOutputs?.Contains(device.Id) ?? true, StaysOpenOnClick = true };
+                entry.Click += (_, _) =>
+                {
+                    var ids = devices.Where(d => selectedOutputs?.Contains(d.Id) ?? true).Select(d => d.Id).ToHashSet();
+                    if (entry.IsChecked) ids.Add(device.Id);
+                    else if (ids.Count <= 1) { entry.IsChecked = true; return; }
+                    else ids.Remove(device.Id);
+                    selectedOutputs = ids.Count == devices.Count ? null : ids;
+                    all.IsChecked = selectedOutputs is null;
+                    UpdateOutputs();
+                };
+                menu.Items.Add(entry);
+            }
+            menu.IsOpen = true;
+        }
+        catch (Exception error) { SetStatus(error.Message, failed: true); }
+    }
+
     private void UpdateLanguageControls()
     {
         sourceLanguage.IsEnabled = session is null && sourceLanguage.Items.Count != 0;
         bool translating = transcribeOnly.IsChecked != true;
-        transcribeOnly.IsEnabled = session is null;
-        recordAudio.IsEnabled = session is null && audioFile is null;
-        recordAudio.IsChecked = audioFile is null && ConfigurationStore.Shared.Configuration.Translation.RecordAudio;
+        bool switching = live is not null && listening && !fileSession &&
+            session?.IsCancellationRequested == false && finishInput?.IsCancellationRequested != true;
+        outputs.IsEnabled = session is null;
+        transcribeOnly.IsEnabled = session is null || switching && live!.SelectedTranslationModel.Length != 0;
+        transcribeOnly.ToolTip = switching && !transcribeOnly.IsEnabled
+            ? T("请先安装文本翻译模型", "Install a translation model first")
+            : T("从下一段起只显示原文，不翻译", "Skip translation from the next passage");
+        recordAudio.IsEnabled = (session is null || switching) && audioFile is null;
+        recordAudio.IsChecked = session is null ? audioFile is null && ConfigurationStore.Shared.Configuration.Translation.RecordAudio : recordingSession;
         recordAudio.ToolTip = audioFile is null
-            ? T("开始时录音，结束后保存 WAV 到下载文件夹", "Record on start and save a WAV to Downloads")
+            ? T("随时开关，每次录音单独保存到下载文件夹", "Each recording goes to a separate WAV in Downloads")
             : T("导入音频时无法录音", "Recording is unavailable for imported audio");
         fileNotice.IsEnabled = session is null;
         targetLanguage.IsEnabled = session is null && translating && targetLanguage.Items.Count != 0;
@@ -486,19 +576,20 @@ internal sealed class TranslationWindow : Window
     private void UpdateAdvancedReview(TranslationOptions options)
     {
         bool mossReady = options.SelectedMossModel.Length != 0;
-        bool unavailable = !mossReady && options.SelectedCorrectionModel.Length == 0;
+
         bool active = mossReady && options.EnableCorrection && options.UsesMossReview;
-        advancedReview.IsEnabled = mossReady && session is null && audioFile is null;
-        const string ring = "M8,1 A7,7 0 1 1 7.99,1 Z ";
-        reviewGlyph.Data = Geometry.Parse(ring + (unavailable ? "M8,4.3 L8,8.7 M8,11.2 L8,11.4" : "M4.8,8.2 L7,10.4 L11.4,5.9"));
-        reviewGlyph.Stroke = unavailable ? Brushes.DarkOrange : active ? Accent : Muted;
+        advancedReview.IsEnabled = session is null && audioFile is null;
+        advancedReview.Content = T("精细校准", "Refine") + " · " +
+            (!mossReady ? T("去安装", "Set up") : active ? T("开", "On") : T("关", "Off"));
         advancedReview.Background = active ? (Brush)Resources["CaptionHighlight"] : (Brush)Resources["CaptionSurface"];
         advancedReview.BorderBrush = active ? Accent : Line;
-        string help = unavailable ? T("未安装复核模型", "No review model installed")
-            : !mossReady ? T("下载 MOSS 后可开启", "Install MOSS to enable")
-            : audioFile is not null ? T("仅用于实时录写", "Available for live transcription")
-            : active ? T("关闭高级复核", "Disable advanced review") : T("开启高级复核", "Enable advanced review");
+        string help = T("每段说完后，MOSS 会重新听一遍，修正文字和说话人。\n", "MOSS rechecks words and speakers after each passage.\n") +
+            (!mossReady ? T("请在设置 → 录写/翻译 → 段末复核下载 MOSS。", "Install MOSS in Settings → Transcribe / Translate → Second pass.")
+            : audioFile is not null ? T("仅用于实时录写", "Live audio only")
+            : session is not null ? T("请在开始前选择。", "Choose before starting.")
+            : active ? T("点击切回普通复核", "Switch to standard review") : T("点击开启精细校准", "Enable refinement"));
         advancedReview.ToolTip = help;
+        AutomationProperties.SetName(advancedReview, (string)advancedReview.Content);
         AutomationProperties.SetHelpText(advancedReview, help);
         AutomationProperties.SetItemStatus(advancedReview, active ? T("开启", "On") : T("关闭", "Off"));
     }
@@ -607,6 +698,7 @@ internal sealed class TranslationWindow : Window
         if (session is null || session.IsCancellationRequested) return;
         if (recordingSession) SetStatus(T("正在保存录音…", "Saving recording…"));
         session.Cancel();
+        UpdateLanguageControls();
     }
 
     internal async Task StopAndWaitAsync()
@@ -623,6 +715,7 @@ internal sealed class TranslationWindow : Window
             {
                 SetStatus(T("正在处理剩余语音…", "Processing remaining speech…"));
                 input.Cancel();
+                UpdateLanguageControls();
             }
             else Stop();
             return;
@@ -634,6 +727,7 @@ internal sealed class TranslationWindow : Window
     {
         using var current = new CancellationTokenSource();
         session = current;
+        changes.Clear();
         chromeTimer.Start();
         string? file = audioFile;
         fileSession = file is not null;
@@ -648,6 +742,8 @@ internal sealed class TranslationWindow : Window
         finishInput = input;
         options.TranscribeOnly = transcribeOnly.IsChecked == true;
         options.TwoWay = twoWayMode;
+        options.OutputIds = selectedOutputs?.ToArray();
+        live = file is null ? options : null;
         sourceOnlySession = options.TranscribeOnly;
         identifiesSpeakers = options.SelectedSpeakerModel.Length != 0;
         options.SourceLanguage = sourceLanguage.SelectedValue as string ?? options.SelectedSourceLanguage;
@@ -660,19 +756,16 @@ internal sealed class TranslationWindow : Window
         bool failed = false;
         bool completed = false;
         string? savedRecording = null;
-        Action<string>? onSaved = record ? path => savedRecording = path : null;
+        Action<string>? onSaved = file is null ? path => savedRecording = savedRecording is null ? path : savedRecording + "\n" + path : null;
         try
         {
-            string listening = twoWayMode
-                ? (record ? T("互译并录音", "Two-way + recording") : T("正在互译", "Translating both ways"))
-                : record ? T("正在录音", "Recording") :
-                    sourceOnlySession ? T("正在记录原文", "Transcribing") : T("正在监听", "Listening");
             speechReady = false;
             await Task.Run(() => new TranslationEngine().RunAsync(options, () => PostCaption(() =>
             {
                 if (!speechReady && input?.IsCancellationRequested != true)
                     SetStatus(record ? T("正在录音 · 加载模型…", "Recording · Loading models…") :
                         T("正在采集 · 加载模型…", "Capturing audio · Loading models…"), listening: true);
+                UpdateLanguageControls();
             }), backend => PostCaption(() =>
             {
                 if (input?.IsCancellationRequested == true) return;
@@ -681,7 +774,7 @@ internal sealed class TranslationWindow : Window
                     SetStatus(backend is null ? T("正在识别音频文件…", "Transcribing audio file…")
                         : T("正在处理音频 · 逐段翻译", "Processing audio · Translating") + " · " + backend, listening: true);
                 else
-                    SetStatus(backend is null ? listening : listening + " · " + backend, listening: true);
+                    SetStatus(backend is null ? LiveLabel() : LiveLabel() + " · " + backend, listening: true);
             }), caption => PostCaption(() => ApplyCaption(caption)), current.Token, onSaved, file, input?.Token ?? default));
             completed = fileSession;
         }
@@ -694,8 +787,8 @@ internal sealed class TranslationWindow : Window
         finally
         {
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-            if (sourceOnlySession && current.IsCancellationRequested)
-                foreach (var item in transcript.Where(item => !item.SourceFinal).ToArray())
+            if (current.IsCancellationRequested)
+                foreach (var item in transcript.Where(item => !item.SourceFinal && (sourceOnlySession || item.SourceOnly)).ToArray())
                     ApplyCaption(item with { SourceFinal = true });
             foreach (var item in transcript.Where(item => item.Review == CaptionReview.Pending ||
                          item.ReviewTurns.Length == 0 && item.Translation is null).ToArray())
@@ -705,6 +798,7 @@ internal sealed class TranslationWindow : Window
             if (fileCompleted) result = T("音频处理完成", "Audio processing complete");
             if (savedRecording is not null && !failed) result = T("录音已保存", "Recording saved");
             SetStatus(result, failed: failed, details: savedRecording);
+            live = null;
             session = null;
             finishInput = null;
             recordingSession = false;
@@ -900,7 +994,7 @@ internal sealed class TranslationWindow : Window
         };
         row.Original.Text = item.Source;
         row.Original.Foreground = string.IsNullOrEmpty(item.Translation) ? Foreground : Muted;
-        row.Translation.Visibility = sourceOnlySession ? Visibility.Collapsed : Visibility.Visible;
+        row.Translation.Visibility = sourceOnlySession || item.SourceOnly ? Visibility.Collapsed : Visibility.Visible;
         row.Translation.ToolTip = item.SourceFinal && item.TranslationFinal ? null : T("字幕更新中", "Caption may change");
         row.Translation.Text = item.Translation switch
         {
@@ -917,6 +1011,7 @@ internal sealed class TranslationWindow : Window
     {
         captions.Children.Clear();
         transcript.Clear();
+        changes.Clear();
         visibleRows.Clear();
         clear.IsEnabled = export.IsEnabled = false;
         latest = null;
@@ -1098,7 +1193,7 @@ internal sealed class TranslationWindow : Window
         : item.Microphone ? T("麦克风", "Microphone") : T("电脑声音", "System audio");
 
     private bool ShowOriginal(TranslationCaption item, bool keepSource) =>
-        sourceOnlySession ||
+        sourceOnlySession || item.SourceOnly ||
         !item.TranslationFinal || (keepSource || string.IsNullOrEmpty(item.Translation)) && item.Translation != item.Source;
 
     private void OpenExportMenu()
@@ -1107,6 +1202,13 @@ internal sealed class TranslationWindow : Window
         if (!sourceOnlySession) AddOption(T("原文和译文", "Source and translation"), true, true);
         AddOption(T("仅原文", "Source only"), true, false);
         if (!sourceOnlySession) AddOption(T("仅译文", "Translation only"), false, true);
+        if (changes.Count > 0)
+        {
+            menu.Items.Add(new Separator());
+            var log = new MenuItem { Header = T("切换记录", "Mode history") };
+            foreach (string change in changes) log.Items.Add(new MenuItem { Header = change, IsEnabled = false });
+            menu.Items.Add(log);
+        }
         exportMenu = menu;
         menu.Closed += (_, _) => exportMenu = null;
         menu.IsOpen = true;
@@ -1125,7 +1227,7 @@ internal sealed class TranslationWindow : Window
 
     private void Export(bool includeSource, bool includeTranslation)
     {
-        var sections = new List<string>();
+        var sections = new List<string>(changes);
         var finalCaptions = transcript.Where(item => item.SourceFinal).SelectMany(item => item.ReviewTurns.Length == 0
             ? new[] { (Caption: item, Paragraph: item.Id) }
             : item.ReviewTurns.Select(turn => (Caption: turn, Paragraph: item.Id)));

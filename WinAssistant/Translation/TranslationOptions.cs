@@ -32,7 +32,11 @@ public sealed class TranslationOptions
     public bool Microphone { get; set; }
     public bool SystemAudio { get; set; } = true;
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool TranscribeOnly { get; set; }
+    public bool TranscribeOnly { get => sourceOnly; set => sourceOnly = value; }
+    private volatile bool sourceOnly;
+    public bool SeparateOutputs { get; set; }
+    internal string[]? OutputIds { get; set; }
+    internal Action<bool>? ChangeRecording { get; set; }
     internal bool TwoWay { get; set; }
     public bool RecordAudio { get; set; } = true;
     public bool ShowSource { get; set; } = true;

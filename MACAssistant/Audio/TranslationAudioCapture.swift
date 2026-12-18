@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import ScreenCaptureKit
 
 final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate {
@@ -7,6 +8,7 @@ final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate 
     private let fail: (Error) -> Void
     private let queue = DispatchQueue(label: "assistant.translation.system-audio")
     private var stream: SCStream?
+    private var taps: [PlaybackTap] = []
     private var engine: AVAudioEngine?
     private var inputObserver: NSObjectProtocol?
 
@@ -18,7 +20,8 @@ final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate 
     }
 
     @MainActor
-    func start(system: Bool, microphone: Bool) async throws {
+    func start(system: Bool, microphone: Bool, outputs: [AudioDeviceInfo],
+               receive: @escaping (Int, AVAudioPCMBuffer) -> Void) async throws {
         if microphone {
             guard await AVCaptureDevice.requestAccess(for: .audio) else {
                 throw TranslationError("请在系统设置中允许麦克风访问。", "Allow microphone access in System Settings.")
@@ -40,6 +43,18 @@ final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate 
             ) { _ in
                 onError(TranslationError("麦克风已变更，请重新开始。", "The microphone changed. Start again."))
             }
+        }
+        if !outputs.isEmpty {
+            if #available(macOS 14.2, *) {
+                for (index, device) in outputs.enumerated() {
+                    try Task.checkCancellation()
+                    let tap = PlaybackTap()
+                    taps.append(tap)
+                    try tap.start(uid: device.id, queue: queue) { receive(index, $0) }
+                }
+                return
+            }
+            throw TranslationError("按设备采集需要 macOS 14.2。", "Device capture requires macOS 14.2.")
         }
         if system {
             // ScreenCaptureKit supports playback capture on macOS 13 and requests screen/system-audio permission.
@@ -79,6 +94,8 @@ final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate 
 
     @MainActor
     func stop() {
+        if #available(macOS 14.2, *) { taps.forEach { $0.stop() } }
+        taps.removeAll()
         if let inputObserver { NotificationCenter.default.removeObserver(inputObserver) }
         inputObserver = nil
         if let engine {
@@ -106,5 +123,62 @@ final class TranslationAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate 
         } catch {
             fail(error)
         }
+    }
+}
+
+// ScreenCaptureKit exposes a single system mix. Device-specific capture
+// uses a private HAL aggregate for each selected output on macOS 14.2+.
+private final class PlaybackTap {
+    private var tap = AudioObjectID(kAudioObjectUnknown)
+    private var aggregate = AudioObjectID(kAudioObjectUnknown)
+    private var callback: AudioDeviceIOProcID?
+
+    @available(macOS 14.2, *)
+    func start(uid: String, queue: DispatchQueue, receive: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        func check(_ result: OSStatus) throws {
+            guard result == noErr else {
+                throw TranslationError("无法监听输出设备，请检查系统录音权限（\(result)）。",
+                                       "Cannot monitor output. Check system audio permission (\(result)).")
+            }
+        }
+        let description = CATapDescription(excludingProcesses: [], deviceUID: uid, stream: 0)
+        description.isPrivate = true
+        description.muteBehavior = .unmuted
+        try check(AudioHardwareCreateProcessTap(description, &tap))
+        let properties: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "DeskMosaic Capture",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: description.uuid.uuidString]]
+        ]
+        try check(AudioHardwareCreateAggregateDevice(properties as CFDictionary, &aggregate))
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamFormat,
+            mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var stream = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout.size(ofValue: stream))
+        try check(AudioObjectGetPropertyData(aggregate, &address, 0, nil, &size, &stream))
+        guard let format = AVAudioFormat(streamDescription: &stream), format.commonFormat == .pcmFormatFloat32,
+              stream.mBytesPerFrame > 0 else {
+            throw TranslationError("不支持的输出设备音频格式。", "Unsupported playback format.")
+        }
+        let bytes = stream.mBytesPerFrame
+        try check(AudioDeviceCreateIOProcIDWithBlock(&callback, aggregate, queue) { _, input, _, _, _ in
+            guard input.pointee.mNumberBuffers > 0,
+                  let pcm = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input) else { return }
+            pcm.frameLength = input.pointee.mBuffers.mDataByteSize / bytes
+            receive(pcm)
+        })
+        try check(AudioDeviceStart(aggregate, callback))
+    }
+
+    @available(macOS 14.2, *)
+    func stop() {
+        if let callback {
+            AudioDeviceStop(aggregate, callback)
+            AudioDeviceDestroyIOProcID(aggregate, callback)
+        }
+        if aggregate != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregate) }
+        if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
     }
 }

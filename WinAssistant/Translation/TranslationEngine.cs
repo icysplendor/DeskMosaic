@@ -17,6 +17,7 @@ internal enum CaptionReview
 
 internal sealed record TranslationCaption(int Id, bool Microphone, string Source, string? Translation, bool SourceFinal = true, bool TranslationFinal = true, int SpeakerId = 0, long StartMs = 0, long EndMs = 0, CaptionReview Review = CaptionReview.None, int? CacheHitPercent = null)
 {
+    internal bool SourceOnly { get; init; }
     internal TranslationCaption[] ReviewTurns { get; init; } = [];
     internal string[] TurnSources { get; init; } = [];
     internal bool SpeakerWithinParagraph { get; init; }
@@ -51,7 +52,7 @@ internal sealed record TranslationCaption(int Id, bool Microphone, string Source
             if (source.Any(char.IsLetterOrDigit))
                 turns.Add(new TranslationCaption(turns.Count, Microphone, source, null, TranslationFinal: false,
                     SpeakerId: Math.Abs(speaker), StartMs: start, EndMs: end, Review: CaptionReview.MossReviewed)
-                    { SpeakerWithinParagraph = speaker >= 0 });
+                    { SourceOnly = SourceOnly, SpeakerWithinParagraph = speaker >= 0 });
         }
         var merged = new List<TranslationCaption>();
         foreach (var turn in turns.OrderBy(turn => turn.StartMs))
@@ -91,12 +92,12 @@ internal sealed class TranslationEngine
             throw new InvalidOperationException("Select an audio source / 请选择音源。");
         var model = options.ModelForSource(options.SelectedSourceLanguage)
             ?? throw new InvalidOperationException("请在录写/翻译设置中下载或选择对应的流式语音模型。 / Install a streaming speech model in Transcribe / Translate settings.");
-        string translationModel = options.TranscribeOnly ? "" : options.SelectedTranslationModel;
+        string translationModel = options.SelectedTranslationModel;
         if (!options.TranscribeOnly && translationModel.Length == 0)
             throw new InvalidOperationException("请在录写/翻译设置中下载或选择当前的文本翻译模型。 / Install the selected text translation model in Transcribe / Translate settings.");
         using var diagnostic = options.DiagnosticsEnabled ? OpenDiagnosticLog() : null;
         Log($"session_started fast_model={model.Id} source_language={options.SelectedSourceLanguage}");
-        if (options.TranscribeOnly)
+        if (options.TranscribeOnly && (audioFile is not null || translationModel.Length == 0))
         {
             if (audioFile is not null)
             {
@@ -113,7 +114,8 @@ internal sealed class TranslationEngine
         var key = Guid.NewGuid().ToString("N");
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
         var captureReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var llamaStartup = StartTranslation();
+        var llamaStartup = new Lazy<Task<LocalServer>>(StartTranslation);
+        if (!options.TranscribeOnly) _ = llamaStartup.Value;
         string selectedTarget = options.SelectedTargetLanguage;
         string sourceLanguage = options.SelectedSourceLanguage;
         try
@@ -131,7 +133,7 @@ internal sealed class TranslationEngine
                     {
                         if (server is null)
                         {
-                            server = await llamaStartup.WaitAsync(active);
+                            server = await llamaStartup.Value.WaitAsync(active);
                             status(server.Backend);
                         }
                         var result = await TranslateText(paragraph.Source, false, _ => { }, active);
@@ -169,14 +171,14 @@ internal sealed class TranslationEngine
                 }, () => status(null),
                 async () =>
                 {
-                    var server = await llamaStartup.WaitAsync(active);
+                    var server = await llamaStartup.Value.WaitAsync(active);
                     status(server.Backend);
                 }, caption, TranslateText, active, recordingSaved, Log, finishInput);
         }
         finally
         {
             session.Cancel();
-            try { using var server = await llamaStartup; }
+            try { if (llamaStartup.IsValueCreated) (await llamaStartup.Value).Dispose(); }
             catch (Exception) { /* The translation worker reports startup failures. */ }
             if (audioFile is not null) Log("session_ended");
         }
@@ -244,7 +246,7 @@ internal sealed class TranslationEngine
                 instruction = $"Translate the following text from {inputLanguage} into {target}:\n{inputLanguage}: {source}\n{target}:";
             }
 
-            var llama = await llamaStartup.WaitAsync(cancellation);
+            var llama = await llamaStartup.Value.WaitAsync(cancellation);
             using var request = new HttpRequestMessage(HttpMethod.Post, llama.Url + "/v1/chat/completions");
             request.Headers.Authorization = new("Bearer", key);
             var body = new Dictionary<string, object>

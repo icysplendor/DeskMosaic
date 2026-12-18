@@ -142,12 +142,27 @@ internal static class StreamingRecognition
             await captureReady.Task;
             return await Task.Run(() => BundledTranslationRuntime.Resolve(null, "streaming", "streaming-asr.exe"));
         }
-        var recording = recordingSaved is null ? null : new TranslationRecording(runtime, options.SystemAudio && options.Microphone);
+        var outputs = options.SystemAudio ? TranslationAudioCapture.Outputs()
+            .Where(device => options.OutputIds is null || options.OutputIds.Contains(device.Id)).ToArray() : [];
+        if (options.SystemAudio && outputs.Length == 0)
+            throw new InvalidOperationException("请重新选择可用输出设备。 / Select an available output device.");
+        bool separate = options.SeparateOutputs && options.SystemAudio;
+        var names = outputs.Select((device, i) => $"-{i + 1}-" + string.Concat(device.Name.Take(40)
+            .Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c))).ToArray();
+        var recording = new RecordingSegments(runtime, !separate && options.SystemAudio && options.Microphone,
+            recordingSaved is not null && options.RecordAudio);
+        var mixer = new OutputMixer(outputs.Length, (tracks, mix) =>
+        {
+            if (separate)
+                for (int i = 0; i < tracks.Length; i++) recording.Append(Packet(tracks[i], 48000, false), names[i]);
+            Enqueue(mix, 48000, false);
+        });
+        options.ChangeRecording = enabled => mixer.ChangeRecording(() => recording.SetEnabled(enabled));
         Task? recognition = null;
         try
         {
-            if (options.SystemAudio) StartCapture(false);
-            if (options.Microphone) StartCapture(true);
+            for (int i = 0; i < outputs.Length; i++) StartCapture(i);
+            if (options.Microphone) StartCapture(-1);
             recognition = RunRecognition();
             var first = await Task.WhenAny(captures.Append(recognition));
             if (finishInput.IsCancellationRequested && !active.IsCancellationRequested)
@@ -155,6 +170,7 @@ internal static class StreamingRecognition
                 try { await Task.WhenAll(captures); }
                 catch (OperationCanceledException) when (!active.IsCancellationRequested) { }
                 if (Volatile.Read(ref captureStarted) == 0) return;
+                mixer.Tick(true);
                 frames.Complete();
                 await recognition;
             }
@@ -167,7 +183,9 @@ internal static class StreamingRecognition
             try { await Task.WhenAll(recognition is null ? captures : captures.Append(recognition)); }
             catch (Exception) { /* The first failure is already reported above. */ }
             frames.Complete();
-            if (recording is not null && await recording.FinishAsync() is { } path) recordingSaved?.Invoke(path);
+            options.ChangeRecording = null;
+            try { mixer.Tick(true); }
+            finally { await recording.FinishAsync(recordingSaved); }
             Log("session_ended");
         }
 
@@ -257,46 +275,48 @@ internal static class StreamingRecognition
             if (!frames.TryAppend(header, header.Length)) Log("review_preparation_header_buffer_full");
         }
 
-        void StartCapture(bool microphone)
+        void StartCapture(int index)
         {
-            int rate = 0;
-            long lastPacket = Environment.TickCount64;
-            captures.Add(TranslationAudioCapture.Start(microphone, (samples, sampleRate) =>
+            bool mic = index < 0;
+            captures.Add(TranslationAudioCapture.Start(mic ? null : outputs[index].Id, (samples, rate) =>
             {
-                rate = sampleRate;
-                lastPacket = Environment.TickCount64;
-                Enqueue(samples);
+                if (mic) Enqueue(samples, rate, true);
+                else mixer.Append(index, samples, rate);
             }, () =>
             {
-                // Loopback may stop delivering buffers when playback stops.
-                if (rate == 0 || Environment.TickCount64 - lastPacket < 100) return;
-                lastPacket = Environment.TickCount64;
-                Enqueue(new float[rate / 10]);
+                if (!mic) mixer.Tick();
             }, () =>
             {
-                Log($"audio_capture_ready source={(microphone ? "microphone" : "system")}");
+                Log($"audio_capture_ready source={(mic ? "microphone" : "system")}");
                 if (Interlocked.Exchange(ref captureStarted, 1) == 0)
                 {
                     capturing();
                     captureReady.TrySetResult();
                 }
             }, captureLifetime.Token));
+        }
 
-            void Enqueue(float[] samples)
+        static byte[] Packet(ReadOnlySpan<float> samples, int rate, bool mic)
+        {
+            var packet = new byte[12 + samples.Length * sizeof(float)];
+            var header = MemoryMarshal.Cast<byte, int>(packet.AsSpan(0, 12));
+            header[0] = mic ? 1 : 0;
+            header[1] = rate;
+            header[2] = samples.Length;
+            MemoryMarshal.AsBytes(samples).CopyTo(packet.AsSpan(12));
+            return packet;
+        }
+
+        void Enqueue(float[] samples, int rate, bool mic)
+        {
+            for (int offset = 0; offset < samples.Length; offset += 32768)
             {
-                for (var offset = 0; offset < samples.Length; offset += 32768)
-                {
-                    int count = Math.Min(32768, samples.Length - offset);
-                    var packet = new byte[12 + count * sizeof(float)];
-                    var header = MemoryMarshal.Cast<byte, int>(packet.AsSpan(0, 12));
-                    header[0] = microphone ? 1 : 0;
-                    header[1] = rate;
-                    header[2] = count;
-                    Buffer.BlockCopy(samples, offset * sizeof(float), packet, 12, count * sizeof(float));
-                    recording?.Append(packet);
-                    if (!frames.TryAppend(packet, packet.Length) && !active.IsCancellationRequested)
-                        throw new InvalidOperationException("暂存音频已满，语音识别跟不上。 / The audio buffer is full; recognition could not keep up.");
-                }
+                var slice = samples.AsSpan(offset, Math.Min(32768, samples.Length - offset));
+                var packet = Packet(slice, rate, mic);
+                if (!separate) recording.Append(packet, "");
+                else if (mic) recording.Append(Packet(slice, rate, false), "-Mic");
+                if (!frames.TryAppend(packet, packet.Length) && !active.IsCancellationRequested)
+                    throw new InvalidOperationException("暂存音频已满，语音识别跟不上。 / The audio buffer is full; recognition could not keep up.");
             }
         }
 
@@ -372,8 +392,8 @@ internal static class StreamingRecognition
                         if (accepted)
                             corrected = corrected with { Source = source, StartMs = startMs, EndMs = endMs };
                         Log($"paragraph id={corrected.Id} range_ms={startMs}-{endMs} review={corrected.Review}");
-                        if (translationReady is null || corrected.ReviewTurns.Length == 0) caption(corrected);
-                        if (translationReady is not null) QueueFinal(corrected);
+                        if (corrected.SourceOnly || translationReady is null || corrected.ReviewTurns.Length == 0) caption(corrected);
+                        if (!corrected.SourceOnly && translationReady is not null) QueueFinal(corrected);
                         signal.Writer.TryWrite(true);
                         continue;
                     }
@@ -394,7 +414,7 @@ internal static class StreamingRecognition
                     // A shorter final source still uses the visible preview until its replacement arrives.
                     var item = new TranslationCaption(previous?.Id ?? ++id, sourceIndex == 1, source,
                         previous?.Translation, final, false, speakerId, startMs, endMs,
-                        review, previous?.CacheHitPercent) { TurnSources = turnSources };
+                        review, previous?.CacheHitPercent) { TurnSources = turnSources, SourceOnly = previous?.SourceOnly ?? options.TranscribeOnly };
                     drafts[sourceIndex] = final ? null : item;
                     if (final) Log($"paragraph id={item.Id} range_ms={startMs}-{endMs} review={item.Review}");
                     caption(item);
@@ -403,7 +423,7 @@ internal static class StreamingRecognition
                         pendingCorrections[correctionId] = item;
                         draftRequest?.Cancel();
                     }
-                    else if (translationReady is not null)
+                    else if (!item.SourceOnly && translationReady is not null)
                     {
                         if (final) QueueFinal(item);
                         else if (draftInput?.Id == item.Id && !SameClosedTurns(draftInput.TurnSources, item.TurnSources))
@@ -444,7 +464,7 @@ internal static class StreamingRecognition
 
         async Task Translate(Func<Task> readyToTranslate)
         {
-            await readyToTranslate().WaitAsync(active);
+            bool readyForTranslation = false;
             var submitted = new TranslationCaption?[2];
             var completed = new TranslationCaption?[2];
             var turnPreviews = new (int Id, Dictionary<string, TranslationResult>? Results)[2];
@@ -464,7 +484,7 @@ internal static class StreamingRecognition
                         long now = Environment.TickCount64;
                         for (int index = 0; index < drafts.Length; index++)
                         {
-                            if (drafts[index] is not { } draft) continue;
+                            if (drafts[index] is not { SourceOnly: false } draft) continue;
                             if (submitted[index]?.Id == draft.Id && submitted[index]?.Source == draft.Source &&
                                 draft.TurnSources.SequenceEqual(submitted[index]!.TurnSources)) continue;
                             bool newSentence = stableSentences[index] is { } sentence &&
@@ -486,6 +506,11 @@ internal static class StreamingRecognition
                             draftHasOutput = false;
                         }
                     }
+                }
+                if (!readyForTranslation && (final is not null || request is not null))
+                {
+                    await readyToTranslate().WaitAsync(active);
+                    readyForTranslation = true;
                 }
                 if (final is not null)
                 {

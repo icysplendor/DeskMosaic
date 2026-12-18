@@ -30,15 +30,54 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     @Published private(set) var listening = false
     @Published private(set) var speechReady = false
     @Published private(set) var recording = false
+    private var recordedInSession = false
     @Published private(set) var sourceOnlySession = false
     @Published private(set) var twoWaySession = false
     @Published private(set) var identifiesSpeakers = false
-    @Published private(set) var savedRecording: URL?
+    @Published private(set) var savedRecordings: [URL] = []
     @Published private(set) var status = ""
     @Published private(set) var failed = false
     @Published var sourceLanguage = "Chinese"
     @Published var targetLanguage = "English"
     @Published var transcribeOnly = false
+    @Published var outputIDs: Set<String>?
+    @Published private(set) var changes: [String] = []
+    @Published private(set) var canTranslate = false
+
+    private var liveLabel: String {
+        if recording { return t("正在录音", "Recording") }
+        if transcribeOnly { return t("正在记录原文", "Transcribing") }
+        return twoWaySession ? t("正在互译", "Two-way") : t("正在监听", "Listening")
+    }
+
+    private func logChange(_ name: String, _ enabled: Bool) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        changes.append("[\(formatter.string(from: Date()))] \(name) · \(enabled ? t("开", "On") : t("关", "Off"))")
+        status = liveLabel
+    }
+
+    func changeMode(_ enabled: Bool) {
+        transcribeOnly = enabled
+        guard running else { return }
+        engine?.changeMode(enabled)
+        sourceOnlySession = sourceOnlySession && enabled
+        logChange(t("仅记录", "Transcribe only"), enabled)
+    }
+
+    func changeRecording(_ enabled: Bool) {
+        if running {
+            do { try engine?.changeRecording(enabled) }
+            catch {
+                NSAlert(error: error).runModal()
+                return
+            }
+            recording = enabled
+            recordedInSession = recordedInSession || enabled
+            logChange(t("录音", "Record"), enabled)
+        }
+        SettingsManager.shared.translationBinding(\.recordAudio).wrappedValue = enabled
+    }
     private var window: NSWindow?
     private var showTitleBar: ((Bool) -> Void)?
     private var chromeTimer: Timer?
@@ -60,7 +99,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
             let newWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 490),
                                      styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                      backing: .buffered, defer: false)
-            newWindow.minSize = NSSize(width: 700, height: Self.expandedMinimumHeight)
+            newWindow.minSize = NSSize(width: SettingsManager.shared.language == "en-US" ? 900 : 780, height: Self.expandedMinimumHeight)
             newWindow.level = .floating
             newWindow.isReleasedWhenClosed = false
             newWindow.delegate = self
@@ -105,13 +144,14 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
 
     func stop() {
         if recording, job?.isCancelled == false { status = t("正在保存录音…", "Saving recording…") }
+        listening = false
         job?.cancel()
         engine?.stop()
     }
 
     func stopAndWait() async -> String? {
         let current = job
-        let wasRecording = recording
+        let wasRecording = recordedInSession
         stop()
         await current?.value
         return wasRecording && failed ? status : nil
@@ -191,6 +231,9 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         options.sourceLanguage = sourceLanguage
         options.targetLanguage = targetLanguage
         options.transcribeOnly = transcribeOnly
+        canTranslate = !options.selectedTranslationModel.isEmpty
+        options.outputIDs = outputIDs
+        changes = []
         options.twoWay = twoWay
         twoWaySession = twoWay
         sourceOnlySession = options.transcribeOnly
@@ -199,7 +242,8 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         self.engine = engine
         running = true
         recording = record
-        savedRecording = nil
+        recordedInSession = record
+        savedRecordings = []
         failed = false
         clearedThroughCaption = 0
         captions = []
@@ -215,9 +259,9 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                 speechReady = false
                 recording = false
                 twoWaySession = false
-                if savedRecording != nil && !failed { status = t("录音已保存", "Recording saved") }
-                if sourceOnlySession && Task.isCancelled {
-                    for index in captions.indices where !captions[index].sourceFinal {
+                if !savedRecordings.isEmpty && !failed { status = t("录音已保存", "Recording saved") }
+                if Task.isCancelled {
+                    for index in captions.indices where !captions[index].sourceFinal && (sourceOnlySession || captions[index].sourceOnly) {
                         captions[index].sourceFinal = true
                     }
                 }
@@ -226,7 +270,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                     if captions[index].review == .pending { captions[index].review = .unavailable }
                 }
             }
-            let onSaved: ((URL) -> Void)? = record ? { self.savedRecording = $0 } : nil
+            let onSaved: ((URL) -> Void)? = file == nil ? { self.savedRecordings.append($0) } : nil
             do {
                 try await engine.run(options: options, capturing: {
                     guard file == nil else { return }
@@ -242,13 +286,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                             ?? self.t("正在识别音频文件…", "Transcribing audio file…")
                         return
                     }
-                    let label: String
-                    if twoWay {
-                        label = record ? self.t("互译并录音", "Two-way + recording") : self.t("正在互译", "Translating both ways")
-                    } else {
-                        label = record ? self.t("正在录音", "Recording") :
-                            self.sourceOnlySession ? self.t("正在记录原文", "Transcribing") : self.t("正在监听", "Listening")
-                    }
+                    let label = self.liveLabel
                     self.status = backend.map { label + " · " + $0 } ?? label
                 }, caption: { item in
                     let index = item.id - self.clearedThroughCaption - 1
@@ -273,6 +311,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         guard let last = captions.last else { return }
         clearedThroughCaption = last.id
         captions.removeAll()
+        changes.removeAll()
     }
 
     func scopedSpeakerName(_ id: Int) -> String {
@@ -295,7 +334,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     var hasFinalCaptions: Bool { captions.contains(where: \.sourceFinal) }
 
     func export(includeSource: Bool, includeTranslation: Bool) {
-        var sections: [String] = []
+        var sections = changes
         let finalCaptions = captions.filter(\.sourceFinal).flatMap { item in
             item.reviewTurns.isEmpty ? [(item, item.id)] : item.reviewTurns.map { ($0, item.id) }
         }
@@ -380,6 +419,8 @@ private struct TranslationWindowView: View {
     @EnvironmentObject private var settings: SettingsManager
     @State private var scrollPosition = CaptionScrollPosition()
     @State private var confirmingClear = false
+    @State private var selectingOutputs = false
+    @State private var outputs: [AudioDeviceInfo] = []
 
     private enum AudioSource: Hashable {
         case none, system, microphone, both, file
@@ -430,6 +471,9 @@ private struct TranslationWindowView: View {
                         (.file, controller.audioFile?.lastPathComponent ?? t("导入音频", "Import audio"))
                     ], placeholder: t("请选择", "Select"), width: 112)
                     .disabled(controller.running)
+                    if audioSource.wrappedValue == .system || audioSource.wrappedValue == .both {
+                        outputPicker
+                    }
                     fileControl
                     toolbarDivider
                     sessionOptions
@@ -593,21 +637,66 @@ private struct TranslationWindowView: View {
             .contentShape(Rectangle())
     }
 
+    @ViewBuilder private var outputPicker: some View {
+        if #available(macOS 14.2, *) {
+            Button {
+                do {
+                    outputs = try AudioManager.playbackOutputs()
+                    selectingOutputs = true
+                } catch { NSAlert(error: error).runModal() }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(controller.outputIDs.map { t("输出 \($0.count)", "\($0.count) outputs") } ?? t("全部输出", "All outputs"))
+                    Image(systemName: "chevron.down")
+                }
+                .padding(.horizontal, 6)
+                .frame(height: Self.toolbarControlHeight)
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(line))
+            }
+            .buttonStyle(DeskPlainButtonStyle())
+            .disabled(controller.running)
+            .help(t("选择要监听的播放设备，可多选", "Select one or more playback devices"))
+            .popover(isPresented: $selectingOutputs) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(t("全部输出", "All outputs")) { controller.outputIDs = nil }
+                    Divider()
+                    ForEach(outputs) { device in
+                        Toggle(device.name, isOn: Binding(get: {
+                            controller.outputIDs?.contains(device.id) ?? true
+                        }, set: { enabled in
+                            let available = Set(outputs.map(\.id))
+                            var ids = controller.outputIDs?.intersection(available) ?? available
+                            if enabled { ids.insert(device.id) } else { ids.remove(device.id) }
+                            if !ids.isEmpty { controller.outputIDs = ids == available ? nil : ids }
+                        }))
+                    }
+                }.padding(12).frame(minWidth: 200)
+            }
+        } else {
+            Text(t("全部输出", "All outputs")).foregroundStyle(.secondary)
+                .help(t("按设备采集需要 macOS 14.2", "Device selection requires macOS 14.2"))
+        }
+    }
+
     @ViewBuilder private var sessionOptions: some View {
-        Toggle(t("仅记录", "Transcribe only"), isOn: $controller.transcribeOnly)
-            .help(t("仅记录原文字幕", "Record source captions only"))
+        let locked = controller.running && (!controller.listening || controller.fileSession)
+        Toggle(t("仅记录", "Transcribe only"), isOn: Binding(get: { controller.transcribeOnly }, set: controller.changeMode))
+            .help(controller.running && !controller.canTranslate ? t("请先安装文本翻译模型", "Install a translation model first")
+                  : t("从下一段起只显示原文，不翻译", "Skip translation from the next passage"))
             .toggleStyle(.switch)
             .controlSize(.small)
             .fixedSize()
-            .disabled(controller.running)
-        Toggle(t("录音", "Record"), isOn: controller.audioFile == nil ? settings.translationBinding(\.recordAudio) : .constant(false))
+            .disabled(locked || (controller.running && !controller.canTranslate))
+        Toggle(t("录音", "Record"), isOn: Binding(get: {
+            controller.running ? controller.recording : controller.audioFile == nil && settings.translationOptions.recordAudio
+        }, set: controller.changeRecording))
             .help(controller.audioFile == nil
-                  ? t("开始时录音，结束后保存 WAV 到下载文件夹", "Record on start and save a WAV to Downloads")
+                  ? t("随时开关，每次录音单独保存到下载文件夹", "Each recording goes to a separate WAV in Downloads")
                   : t("导入音频时无法录音", "Recording is unavailable for imported audio"))
             .toggleStyle(.switch)
             .controlSize(.small)
             .fixedSize()
-            .disabled(controller.running || controller.audioFile != nil)
+            .disabled(locked || controller.audioFile != nil)
         advancedReviewButton
     }
 
@@ -621,37 +710,39 @@ private struct TranslationWindowView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .help(controller.savedRecording?.path ?? controller.status)
-        .accessibilityLabel(controller.savedRecording?.path ?? controller.status)
+        .help(([controller.status] + controller.savedRecordings.map(\.path) + controller.changes).joined(separator: "\n"))
+        .accessibilityLabel(controller.status)
     }
 
     private var advancedReviewButton: some View {
         let options = settings.translationOptions
         let mossReady = !options.selectedMossModel.isEmpty
-        let unavailable = !mossReady && options.selectedCorrectionModel.isEmpty
         let active = mossReady && options.enableCorrection && options.usesMossReview
-        let label = t("高级复核", "Advanced review")
-        let help = unavailable ? t("未安装复核模型", "No review model installed")
-            : !mossReady ? t("下载 MOSS 后可开启", "Install MOSS to enable")
-            : controller.audioFile != nil ? t("仅用于实时录写", "Available for live transcription")
-            : active ? t("关闭高级复核", "Disable advanced review") : t("开启高级复核", "Enable advanced review")
+        let label = t("精细校准", "Refine")
+        let state = !mossReady ? t("去安装", "Set up") : active ? t("开", "On") : t("关", "Off")
+        let help = t("每段说完后，MOSS 会重新听一遍，修正文字和说话人。\n", "MOSS rechecks words and speakers after each passage.\n") +
+            (!mossReady ? t("请在设置 → 录写/翻译 → 段末复核下载 MOSS。", "Install MOSS in Settings → Transcribe / Translate → Second pass.")
+            : controller.audioFile != nil ? t("仅用于实时录写", "Live audio only")
+            : controller.running ? t("请在开始前选择。", "Choose before starting.")
+            : active ? t("点击切回普通复核", "Switch to standard review") : t("点击开启精细校准", "Enable refinement"))
         return HStack(spacing: 0) {
             Button {
                 var updated = settings.translationOptions
-                guard !updated.selectedMossModel.isEmpty else { return }
+                guard !updated.selectedMossModel.isEmpty else { controller.openSettings(); return }
                 updated.reviewModel = active ? "x-asr" : "moss"
                 if !active { updated.enableCorrection = true }
                 settings.setTranslationOptions(updated)
             } label: {
-                toolbarIconImage(unavailable ? "exclamationmark.circle" : active ? "checkmark.seal.fill" : "checkmark.seal",
-                                 tint: unavailable ? .orange : active ? accent : .secondary,
-                                 fill: active ? accent.opacity(0.14) : .clear,
-                                 border: active ? accent.opacity(0.35) : line)
+                Text(label + " · " + state)
+                    .padding(.horizontal, 6)
+                    .frame(height: Self.toolbarControlHeight)
+                    .background(active ? accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(active ? accent : line))
             }
             .buttonStyle(DeskPlainButtonStyle())
-            .disabled(!mossReady || controller.running || controller.audioFile != nil)
+            .disabled(controller.running || controller.audioFile != nil)
             .accessibilityLabel(label)
-            .accessibilityValue(Text(active ? t("开启", "On") : t("关闭", "Off")))
+            .accessibilityValue(Text(state))
             .accessibilityHint(Text(help))
         }
         .contentShape(Rectangle())
@@ -742,6 +833,12 @@ private struct TranslationWindowView: View {
 
     private var exportMenu: some View {
         Menu {
+            if !controller.changes.isEmpty {
+                Menu(t("切换记录", "Mode history")) {
+                    ForEach(controller.changes.indices, id: \.self) { Text(controller.changes[$0]) }
+                }
+                Divider()
+            }
             if !controller.sourceOnlySession {
                 Button(t("原文和译文", "Source and translation")) {
                     controller.export(includeSource: true, includeTranslation: true)
@@ -765,7 +862,7 @@ private struct TranslationWindowView: View {
         .help(t("导出全文", "Export transcript"))
         .fixedSize()
         .frame(width: Self.toolbarControlHeight, height: Self.toolbarControlHeight)
-        .disabled(!controller.hasFinalCaptions)
+        .disabled(!controller.hasFinalCaptions && controller.changes.isEmpty)
     }
 
     private func dropdown<Value: Hashable>(_ title: String, selection: Binding<Value>,
@@ -865,14 +962,14 @@ private struct TranslationWindowView: View {
     private func captionRow(_ caption: TranslationCaption, latest: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             let translation = caption.translation ?? ""
-            if controller.sourceOnlySession || !caption.translationFinal ||
+            if controller.sourceOnlySession || caption.sourceOnly || !caption.translationFinal ||
                 ((settings.translationOptions.showSource || translation.isEmpty) && translation != caption.source) {
                 Text(caption.source)
                     .font(.system(size: CGFloat(settings.translationOptions.sourceFontSize)))
                     .foregroundStyle(translation.isEmpty ? Color.primary : Color.secondary)
                     .textSelection(.enabled)
             }
-            if !controller.sourceOnlySession {
+            if !controller.sourceOnlySession && !caption.sourceOnly {
                 let visibleText = caption.translation == nil ? t("正在翻译…", "Translating…") :
                     (translation.isEmpty ? t("未生成译文", "Translation unavailable") : translation)
                 Text(visibleText + (caption.translationFinal || translation.isEmpty ? "" : " …"))
@@ -1082,6 +1179,13 @@ struct TranslationSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             section(0, t("实时识别", "Live recognition")) {
+                settingRow(t("按输出设备分轨录音", "Record separate output tracks")) {
+                    if #available(macOS 14.2, *) {
+                        Toggle(t("关闭时混音，开启后每台设备一个 WAV", "Off mixes audio. On saves a WAV per device."), isOn: settings.translationBinding(\.separateOutputs))
+                    } else {
+                        Text(t("仅混音 · 分轨需要 macOS 14.2", "Mix only · Tracks require macOS 14.2"))
+                    }
+                }
                 settingRow(t("默认源语言", "Default source language")) {
                     Picker("", selection: Binding(
                         get: { settings.translationOptions.selectedSourceLanguage },
@@ -1242,7 +1346,7 @@ struct TranslationSettingsView: View {
                     let installed = !path.wrappedValue.isEmpty
                     HStack(spacing: 5) {
                         Circle().fill(installed ? Color.green : Color.secondary).frame(width: 6, height: 6)
-                        Text(installed ? t("已安装", "Installed") : t("未安装", "Missing"))
+                        Text(installed ? t("已安装", "Installed") : t("去安装", "Set up"))
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
