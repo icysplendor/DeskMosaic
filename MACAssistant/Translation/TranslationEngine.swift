@@ -518,6 +518,7 @@ struct TranslationResult {
 @MainActor
 final class TranslationEngine {
     private var processes: [Process] = []
+    var hasRunningServer: Bool { processes.last?.isRunning == true }
     private var streamingRecognition: StreamingRecognition?
 
     func stop() {

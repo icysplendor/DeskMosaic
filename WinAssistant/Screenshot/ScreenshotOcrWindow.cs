@@ -68,6 +68,7 @@ internal sealed class ScreenshotOcrWindow : Window
     internal static void Open(byte[]? png, bool english)
     {
         current?.Close();
+        if (png == null) ReleaseIdleServer();
         var result = new ScreenshotOcrWindow(png, english);
         current = result;
         result.Show();
@@ -310,58 +311,137 @@ internal sealed class ScreenshotOcrWindow : Window
         }
     }
 
+    // Only the dispatcher owns the idle slot. Active requests retain their own cancellation.
+    private sealed record ModelFile(string Path, long Size, DateTime Modified)
+    {
+        internal static ModelFile Inspect(string path)
+        {
+            var file = new FileInfo(path);
+            return new(file.FullName, file.Length, file.LastWriteTimeUtc);
+        }
+    }
+
+    private sealed record WarmServer(ModelFile Model, ModelFile Projector, string Key, TranslationEngine.LocalServer Server,
+        CancellationTokenSource Lifetime) : IDisposable
+    {
+        public void Dispose()
+        {
+            Server.Dispose();
+            Lifetime.Dispose();
+        }
+    }
+    private static WarmServer? idle;
+    private static readonly CancellationTokenSource shutdown = new();
+    private static readonly System.Windows.Threading.DispatcherTimer idleTimer = new() { Interval = TimeSpan.FromSeconds(60) };
+
+    static ScreenshotOcrWindow() => idleTimer.Tick += (_, _) => ReleaseIdleServer();
+
+    private static void ReleaseIdleServer()
+    {
+        idleTimer.Stop();
+        idle?.Dispose();
+        idle = null;
+    }
+
+    internal static void StopRecognition()
+    {
+        shutdown.Cancel();
+        current?.lifetime.Cancel();
+        ReleaseIdleServer();
+    }
+
     private async Task RecognizeAsync(byte[] png)
     {
         recognizing = true;
+        var token = lifetime.Token;
+        WarmServer? active = null;
         try
         {
-            foreach (var file in models.Where(m => m.Group == "fine"))
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
+                { Timeout = TimeSpan.FromMinutes(5) };
+            var model = ModelFile.Inspect(activePaths["vl"]);
+            var projector = ModelFile.Inspect(activePaths["vision"]);
+            if (idle != null && idle.Model == model && idle.Projector == projector && !idle.Server.Process.HasExited)
             {
-                if (!await file.Download.IsVerifiedAsync(activePaths[file.Asset], lifetime.Token))
-                    throw new InvalidDataException(english ? "Reinstall PaddleOCR-VL-1.8 in OCR models." : "请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。");
+                idleTimer.Stop();
+                active = idle;
+                idle = null;
             }
-            string model = activePaths["vl"];
-            string projector = activePaths["vision"];
-            string text = await Task.Run(() => ReadImageAsync(model, projector, png, lifetime.Token), lifetime.Token);
+            else
+            {
+                ReleaseIdleServer();
+                foreach (var file in models.Where(m => m.Group == "fine"))
+                {
+                    if (!await file.Download.IsVerifiedAsync(activePaths[file.Asset], token))
+                        throw new InvalidDataException(english ? "Reinstall PaddleOCR-VL-1.8 in OCR models." : "请在 OCR 模型中重新安装 PaddleOCR-VL-1.8。");
+                }
+                var key = Guid.NewGuid().ToString("N");
+                active = await Task.Run(() => StartAsync(http, model, projector, key, token), token);
+            }
+            using var cancel = token.Register(active.Lifetime.Cancel);
+            string backend = active.Server.Backend;
+            await InvokePageAsync("ocrFineBackend", backend);
+            string text = await Task.Run(() => ReadImageAsync(http, active.Server.Url, active.Key, png, token), token);
+            token.ThrowIfCancellationRequested();
+            cancel.Dispose();
+            idle = active;
+            active = null;
+            idleTimer.Start();
             await InvokePageAsync("ocrFineResult", text, "");
         }
         catch (Exception error)
         {
             if (!closed) await InvokePageAsync("ocrFineResult", "", error.Message);
         }
-        finally { recognizing = false; }
+        finally
+        {
+            active?.Dispose();
+            recognizing = false;
+        }
     }
 
-    private static async Task<string> ReadImageAsync(string model, string projector, byte[] png, CancellationToken token)
+    private static async Task<WarmServer> StartAsync(HttpClient http, ModelFile model, ModelFile projector,
+        string key, CancellationToken request)
     {
-        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
-            { Timeout = TimeSpan.FromMinutes(5) };
-        var key = Guid.NewGuid().ToString("N");
+        // Detach from the window after startup so closing a completed result keeps the server warm.
+        var startup = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
+        using var cancel = request.Register(startup.Cancel);
+        var token = startup.Token;
         Task<TranslationEngine.LocalServer> Launch(bool gpu)
         {
             var path = BundledTranslationRuntime.Resolve(null, gpu ? "llama-vulkan" : "llama", "llama-server.exe");
-            return TranslationEngine.StartServer(http, path, model,
-                ["--mmproj", projector, "--api-key", key, "--ctx-size", "8192", "--parallel", "1",
+            return TranslationEngine.StartServer(http, path, model.Path,
+                ["--mmproj", projector.Path, "--api-key", key, "--ctx-size", "8192", "--parallel", "1",
                  "--no-webui", "--poll", "0", "--threads", Math.Clamp(Environment.ProcessorCount / 2, 1, 4).ToString(),
                  "--device", gpu ? "Vulkan0" : "none", "--gpu-layers", gpu ? "all" : "0"],
-                gpu ? "Vulkan" : "CPU", token);
+                gpu ? "Vulkan GPU" : "CPU", token);
         }
-        async Task<TranslationEngine.LocalServer> Start()
+        try
         {
-            try { return await Launch(true); }
+            TranslationEngine.LocalServer server;
+            try { server = await Launch(true); }
             catch (Exception error) when (!token.IsCancellationRequested)
             {
                 Debug.WriteLine(error);
-                return await Launch(false);
+                server = await Launch(false);
             }
+            return new(model, projector, key, server, startup);
         }
+        catch
+        {
+            cancel.Dispose();
+            startup.Dispose();
+            throw;
+        }
+    }
 
-        using var server = await Start();
-        using var request = new HttpRequestMessage(HttpMethod.Post, server.Url + "/v1/chat/completions");
+    private static async Task<string> ReadImageAsync(HttpClient http, string url, string key, byte[] png, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url + "/v1/chat/completions");
         request.Headers.Authorization = new("Bearer", key);
         request.Content = JsonContent.Create(new
         {
-            model = "PaddleOCR-VL-1.8", temperature = 0, max_tokens = 4096,
+            model = "PaddleOCR-VL-1.8", temperature = 0, cache_prompt = false, max_tokens = 4096,
             messages = new[] { new { role = "user", content = new object[] {
                 new { type = "image_url", image_url = new { url = "data:image/png;base64," + Convert.ToBase64String(png) } },
                 new { type = "text", text = "OCR:" }

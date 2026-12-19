@@ -144,6 +144,7 @@ function select(id) {
     $("result").setAttribute("aria-labelledby", id);
     if (id === "fine" && !pages.fine.source && !pages.fine.pending) {
         pages.fine.pending = true;
+        pages.fine.backend = "";
         pages.fine.error = "";
         notifyHost({ action: "recognize" });
     }
@@ -169,10 +170,11 @@ function render() {
     else $("result").innerHTML = markdown.render(text);
     $("viewport").scrollTop = page.scroll;
     if (page.error) status(page.error);
-    else if (!text) status(t("正在本机识别…", "Recognizing locally…"), true);
+    else if (!text) status(t("正在本机识别…", "Recognizing locally…") +
+        (page.backend ? " · " + page.backend : ""), true);
     else if (current === "quick" && pages.fine.pending)
         status(t("精细识别中，可先复制快速结果。", "Detailed recognition running. Quick results are ready."), true);
-    else status(names[current]);
+    else status(names[current] + (page.backend ? " · " + page.backend : ""));
     if (text && !page.sized) {
         page.sized = true;
         const height = window.innerHeight - $("viewport").clientHeight + $("result").offsetHeight;
@@ -189,6 +191,10 @@ function finish(id, text, error) {
     }
 }
 
+window.ocrFineBackend = backend => {
+    pages.fine.backend = backend;
+    if (current === "fine") render();
+};
 window.ocrFineResult = (text, error) => finish("fine", text, error);
 $("format").onclick = () => { raw = !raw; render(); };
 $("copy").onclick = () => {

@@ -166,6 +166,7 @@ internal sealed class App : Application
     protected override void OnExit(ExitEventArgs eventArgs)
     {
         isExiting = true;
+        ScreenshotOcrWindow.StopRecognition();
         translationWindow?.Stop();
         trayFlyout?.Close();
         trayIcon?.Dispose();

@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
 
     func applicationWillTerminate(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        ScreenshotOCRWindow.stopRecognition()
         TranslationWindowController.shared.stop()
         MouseScrollManager.shared.stop()
         AudioManager.shared.stop()

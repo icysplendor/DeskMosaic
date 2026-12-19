@@ -50,6 +50,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             }
             let result = try ScreenshotOCRWindow(png: png, assets: folder, english: english)
             current?.close()
+            if png == nil { releaseIdleServer() }
             current = result
             NSApp.activate(ignoringOtherApps: true)
             result.showWindow(nil)
@@ -255,6 +256,47 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         }
     }
 
+    private struct ModelFile: Equatable {
+        let path: String
+        let size: Int
+        let modified: Date
+
+        init(_ path: String) throws {
+            let values = try URL(fileURLWithPath: path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            guard let size = values.fileSize, let modified = values.contentModificationDate else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            self.path = path
+            self.size = size
+            self.modified = modified
+        }
+    }
+
+    private struct WarmServer {
+        let files: [ModelFile]
+        let runner: TranslationEngine
+        let key: String
+        let url: String
+        let backend: String
+    }
+
+    private static var idle: WarmServer?
+    private static var expiry: Task<Void, Never>?
+    private var activeRunner: TranslationEngine?
+
+    private static func releaseIdleServer() {
+        expiry?.cancel()
+        expiry = nil
+        idle?.runner.stop()
+        idle = nil
+    }
+
+    static func stopRecognition() {
+        current?.recognition?.cancel()
+        current?.activeRunner?.stop()
+        releaseIdleServer()
+    }
+
     private func recognize() {
         guard let image, recognition == nil else { return }
         recognition = Task {
@@ -262,8 +304,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             var text = ""
             var detail = ""
             do {
-                let files = try await models.verifiedVisionFiles(activePaths)
-                text = try await readImage(image, model: files.model, projector: files.projector)
+                text = try await readImage(image)
             } catch {
                 detail = error.localizedDescription
             }
@@ -273,32 +314,51 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         }
     }
 
-    private func readImage(_ png: Data, model: String, projector: String) async throws -> String {
+    private func readImage(_ png: Data) async throws -> String {
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
         config.timeoutIntervalForRequest = 300
         let http = URLSession(configuration: config, delegate: TranslationHTTPDelegate(), delegateQueue: nil)
         defer { http.invalidateAndCancel() }
-        let key = UUID().uuidString
-        let runner = TranslationEngine()
-        defer { runner.stop() }
-        let server = try await runner.startServer(http,
-            path: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/llama-server").path,
-            model: model, arguments: ["--mmproj", projector, "--api-key", key, "--ctx-size", "8192",
-                                      "--parallel", "1", "--no-webui", "--poll", "0"],
-            useBundledMetal: true, mode: "auto", command: [], diagnostic: nil)
+        let files = try ["vl", "vision"].map { try ModelFile(activePaths[$0] ?? "") }
+        let server: WarmServer
+        defer {
+            activeRunner?.stop()
+            activeRunner = nil
+        }
+        if let cached = Self.idle, cached.files == files, cached.runner.hasRunningServer {
+            Self.expiry?.cancel()
+            Self.idle = nil
+            server = cached
+            activeRunner = cached.runner
+        } else {
+            Self.releaseIdleServer()
+            let paths = try await models.verifiedVisionFiles(activePaths)
+            try Task.checkCancellation()
+            let key = UUID().uuidString
+            let runner = TranslationEngine()
+            activeRunner = runner
+            let started = try await runner.startServer(http,
+                path: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/llama-server").path,
+                model: paths.model, arguments: ["--mmproj", paths.projector, "--api-key", key, "--ctx-size", "8192",
+                                              "--parallel", "1", "--no-webui", "--poll", "0"],
+                useBundledMetal: true, mode: "auto", command: [], diagnostic: nil)
+            server = WarmServer(files: files, runner: runner, key: key, url: started.url, backend: started.backend)
+        }
         try Task.checkCancellation()
+        browser.callAsyncJavaScript("window.ocrFineBackend(backend)",
+            arguments: ["backend": server.backend], in: nil, in: .page, completionHandler: nil)
         var request = URLRequest(url: URL(string: server.url + "/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.timeoutInterval = 300
-        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + server.key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let content: [[String: Any]] = [
             ["type": "image_url", "image_url": ["url": "data:image/png;base64," + png.base64EncodedString()]],
             ["type": "text", "text": "OCR:"]
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "PaddleOCR-VL-1.8", "temperature": 0, "max_tokens": 4096,
+            "model": "PaddleOCR-VL-1.8", "temperature": 0, "cache_prompt": false, "max_tokens": 4096,
             "messages": [["role": "user", "content": content]]
         ] as [String: Any])
         let (data, response) = try await http.data(for: request)
@@ -310,7 +370,16 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
             }
             let choices: [Choice]
         }
-        return try JSONDecoder().decode(Response.self, from: data).choices.first?.message.content ?? ""
+        let result = try JSONDecoder().decode(Response.self, from: data).choices.first?.message.content ?? ""
+        try Task.checkCancellation()
+        Self.idle = server
+        activeRunner = nil
+        Self.expiry = Task {
+            do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            ScreenshotOCRWindow.releaseIdleServer()
+        }
+        return result
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -356,6 +425,7 @@ final class ScreenshotOCRWindow: NSWindowController, NSWindowDelegate, WKNavigat
         systemResult?.cancel()
         modelWork?.cancel()
         recognition?.cancel()
+        activeRunner?.stop()
         browser.stopLoading()
         browser.configuration.userContentController.removeScriptMessageHandler(forName: "ocr")
         server.stop()
