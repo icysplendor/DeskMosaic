@@ -1,3 +1,4 @@
+import { agentNotes } from "./agent.mjs";
 import { isBrowser, installBrowserBridge } from "./browser.mjs";
 import { changeTable, tableMarkdown, chooseTableSize } from "./tables.mjs";
 import {
@@ -2898,6 +2899,7 @@ async function startup() {
     await flush();
   };
   window.notebookSync = protect(sync);
+  if (settings.platform !== "web") connectAgent();
   window.notebookClose = protect(async () => {
     await window.notebookFlush();
     await native("window", { action: "close" });
@@ -3039,3 +3041,278 @@ async function startup() {
   toast(error.message);
   $("save-status").textContent = "初始化失败";
 });
+function saveAgentSelection() {
+  const root =
+    editor.vditor.currentMode === "sv"
+      ? editor.vditor.sv.element
+      : editor.vditor.ir.element;
+  if (!root.contains(document.activeElement)) return;
+  const selected = active;
+  const offset = (node) => {
+    const r = new Range();
+    r.selectNodeContents(root);
+    r.setEnd(node[0], node[1]);
+    return r.toString().length;
+  };
+  const source = root instanceof HTMLTextAreaElement;
+  const sel = getSelection();
+  if (
+    !source &&
+    (!sel?.rangeCount ||
+      !root.contains(sel.anchorNode) ||
+      !root.contains(sel.focusNode))
+  )
+    return;
+  const start = source
+    ? root.selectionStart
+    : offset([sel.anchorNode, sel.anchorOffset]);
+  const end = source
+    ? root.selectionEnd
+    : offset([sel.focusNode, sel.focusOffset]);
+  const before = source ? root.value : root.textContent;
+  return () => {
+    if (
+      active !== selected ||
+      !root.isConnected ||
+      (document.activeElement !== document.body &&
+        document.activeElement !== root)
+    )
+      return;
+    const after = source ? root.value : root.textContent;
+    const map = (i) => {
+      const key = before.slice(Math.max(0, i - 12), i + 12),
+        at = after.indexOf(key);
+      return at >= 0 && at === after.lastIndexOf(key)
+        ? at + Math.min(12, i)
+        : Math.min(i, after.length);
+    };
+    root.focus({ preventScroll: true });
+    if (source) {
+      root.setSelectionRange(map(start), map(end));
+      return;
+    }
+    function point(i) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node; (node = walker.nextNode()); ) {
+        if (i <= node.length) return [node, i];
+        i -= node.length;
+      }
+      return [root, root.childNodes.length];
+    }
+    sel.setBaseAndExtent(...point(map(start)), ...point(map(end)));
+  };
+}
+function connectAgent() {
+  let hints = true,
+    timer,
+    queue = Promise.resolve();
+  function show(message) {
+    if (!hints) return;
+    const status = $("agent-activity");
+    status.hidden = false;
+    status.textContent = "Agent · " + message;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      status.hidden = true;
+      window.CSS?.highlights?.delete("agent-change");
+    }, 3000);
+  }
+  const busy = () =>
+    loadingNote ||
+    switching ||
+    editingCode ||
+    syncing ||
+    configuring ||
+    externalConflict;
+  const run = agentNotes(store, {
+    stale: (note) =>
+      active?.id === note.id && active.markdown !== note.markdown,
+    busy: () => busy() || dirty,
+    changed(note, previous, ops) {
+      const entry = catalog.notes.find((x) => x.id === note.id);
+      if (entry && entry !== active) {
+        entry.markdown = note.markdown;
+        entry.updated = Date.now();
+      }
+      if (active?.id !== note.id) return;
+      if (dirty || active.markdown !== previous) {
+        externalConflict = true;
+        return;
+      }
+      const position = captureReadingPosition(editor);
+      active.markdown = note.markdown;
+      active.updated = Date.now();
+      history?.seal();
+      switching = true;
+      try {
+        editor.setValue(note.markdown, false);
+      } finally {
+        switching = false;
+      }
+      history?.record(editor.getValue());
+      history?.seal();
+      paintHistory();
+      cancelPositionRestore = restoreReadingPosition(editor, position);
+      $("save-status").textContent = "已保存 · " + date(Date.now());
+      if (
+        !hints ||
+        !window.CSS?.highlights ||
+        editor.vditor.currentMode !== "ir"
+      )
+        return;
+      const highlight = new Highlight();
+      const walker = document.createTreeWalker(
+        editor.vditor.ir.element,
+        NodeFilter.SHOW_TEXT,
+      );
+      for (let node; (node = walker.nextNode()); ) {
+        for (const op of ops) {
+          if (
+            !op.old ||
+            op.marked ||
+            !node.parentElement?.getClientRects().length
+          )
+            continue;
+          const start = node.data.indexOf(op.old);
+          if (start < 0) continue;
+          const r = new Range();
+          r.setStart(node, start);
+          r.setEnd(node, start + op.old.length);
+          highlight.add(r);
+          op.marked = true;
+        }
+      }
+      requestAnimationFrame(() =>
+        CSS.highlights.set("agent-change", highlight),
+      );
+    },
+  });
+  function request(tool, args, rights, local = false) {
+    const task = queue.then(async () => {
+      if (busy()) throw new Error("editor_busy");
+      await flush();
+      const write = ![
+        "list",
+        "read",
+        "outline",
+        "search",
+        "history",
+        "attachments",
+        "read_attachment",
+        "trash",
+      ].includes(tool);
+      if (!local) show(write ? "正在修改笔记" : "正在读取笔记");
+      let restoreCaret;
+      if (
+        write &&
+        active &&
+        (active.id === args.note_id ||
+          (tool === "delete_book" && active.bookId === args.book_id))
+      ) {
+        if (dirty || busy()) throw new Error("editor_busy");
+        restoreCaret = saveAgentSelection();
+        $("editor").inert = true;
+      }
+      try {
+        const result = await run(tool, args, rights, local);
+        if (write) {
+          if (
+            active &&
+            ((active.id === args.note_id &&
+              ["delete_note", "move_note"].includes(tool)) ||
+              (active.bookId === args.book_id && tool === "delete_book"))
+          )
+            await clearSelection();
+          if (["edit", "append", "patch", "structure", "undo"].includes(tool)) {
+            renderNotes();
+            if (active?.id === args.note_id) protect(renderAttachments)();
+          } else await refresh();
+          if (active && tool === "rename_note" && active.id === args.note_id) {
+            active.title = args.title;
+            $("breadcrumb").textContent =
+              (catalog.books.find((x) => x.id === active.bookId)?.title || "") +
+              " / " +
+              active.title;
+          }
+          show(result.changes ? "已修改 " + result.changes + " 处" : "已完成");
+        } else if (!local) show("已读取笔记");
+        return result;
+      } finally {
+        if (!loadingNote) {
+          $("editor").inert = false;
+          restoreCaret?.();
+        }
+      }
+    });
+    queue = task.catch(() => {});
+    return task;
+  }
+  window.agentRequest = async ({ key, tool, args, rights, notify }) => {
+    hints = notify;
+    let result;
+    try {
+      result =
+        tool === "books"
+          ? {
+              books: (await store.catalog({includeNote:()=>false})).books.map(({ id, title }) => ({
+                id,
+                title,
+              })),
+            }
+          : await request(tool, args, rights);
+    } catch (e) {
+      result = {
+        error: e.details ? e.message : "busy_or_invalid",
+        ...e.details,
+      };
+    }
+    await native("agentReply", { key, json: JSON.stringify(result) });
+  };
+  $("agent-history").hidden = false;
+  $("agent-history").onclick = protect(async () => {
+    if (!active) return;
+    const note_id = active.id;
+    const { rows } = await request("history", { note_id }, {}, true);
+    const dialog = document.createElement("dialog");
+    dialog.className = "agent-log";
+    const add = (parent, tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const header = add(dialog, "header", "");
+    add(header, "strong", "Agent 修改历史 · " + rows.length + " / 100");
+    add(header, "button", "关闭").onclick = () => dialog.close();
+    if (!rows.length) add(dialog, "p", "此笔记还没有 Agent 修改记录");
+    for (const row of rows) {
+      const item = add(dialog, "details", "");
+      item.open = row === rows[0];
+      const summary = add(item, "summary", "");
+      add(
+        summary,
+        "strong",
+        {
+          edit: "修改文字",
+          patch: "批量修改",
+          structure: "结构编辑",
+          append: "追加内容",
+          undo: "撤销修改",
+        }[row.tool] || row.tool,
+      );
+      add(summary, "span", date(row.at) + "  ·  " + row.inverse.length + " 处");
+      for (const op of row.inverse) {
+        const block = add(item, "pre", "第 " + op.line + " 行");
+        add(block, "del", "− " + op.value);
+        add(block, "ins", "+ " + op.old);
+      }
+      add(item, "button", "撤销这次修改").onclick = protect(async () => {
+        dialog.close();
+        await request("undo", { note_id, id: row.id }, {}, true);
+      });
+    }
+    document.body.append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+  });
+}

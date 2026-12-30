@@ -97,6 +97,7 @@
             <button id="preview-mode" class="active">可编辑预览</button
             ><button id="source-mode">源码</button>
           </div>
+          <button id="agent-history" hidden aria-label="Agent 修改历史" title="Agent 修改历史"><i data-lucide="clock"></i></button>
           <button id="attachments">
             <i data-lucide="paperclip"></i><span>附件</span></button
           ><button id="note-actions" aria-label="笔记操作">
@@ -151,6 +152,7 @@
           <p class="muted">回收附件保留 15 天；撤销删除会自动恢复附件。</p>
         </section>
         <footer>
+          <span id="agent-activity" hidden></span>
           <span id="save-status">准备就绪</span
           ><span id="maintenance-status"></span
           ><span

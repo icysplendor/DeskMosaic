@@ -32,6 +32,8 @@
 		100000000000000000000021 /* NotebookWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000021 /* NotebookWindowController.swift */; };
 		100000000000000000000022 /* NotebookWeb in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000022 /* NotebookWeb */; };
 		100000000000000000000023 /* NotebookDAVURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000023 /* NotebookDAVURL.swift */; };
+		1000000000000000000000A0 /* AgentHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000A0 /* AgentHost.swift */; };
+		1000000000000000000000A1 /* SessionAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2000000000000000000000A1 /* SessionAudio.swift */; };
 		100000000000000000000024 /* NotebookDAVURLTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000024 /* NotebookDAVURLTests.swift */; };
 		100000000000000000000041 /* NotebookCredentialStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000041 /* NotebookCredentialStoreTests.swift */; };
 		100000000000000000000025 /* ScreenshotRenderingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000025 /* ScreenshotRenderingTests.swift */; };
@@ -73,6 +75,8 @@
 		200000000000000000000021 /* NotebookWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notebook/NotebookWindowController.swift"; sourceTree = "<group>"; };
 		200000000000000000000022 /* NotebookWeb */ = {isa = PBXFileReference; lastKnownFileType = folder; name = NotebookWeb; path = "../Notebook/NotebookWeb"; sourceTree = "<group>"; };
 		200000000000000000000023 /* NotebookDAVURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Notebook/NotebookDAVURL.swift"; sourceTree = "<group>"; };
+		2000000000000000000000A0 /* AgentHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Agent/AgentHost.swift"; sourceTree = "<group>"; };
+		2000000000000000000000A1 /* SessionAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Agent/SessionAudio.swift"; sourceTree = "<group>"; };
 		200000000000000000000024 /* NotebookDAVURLTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookDAVURLTests.swift; sourceTree = "<group>"; };
 		200000000000000000000041 /* NotebookCredentialStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotebookCredentialStoreTests.swift; sourceTree = "<group>"; };
 		200000000000000000000025 /* ScreenshotRenderingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotRenderingTests.swift; sourceTree = "<group>"; };
@@ -115,6 +119,8 @@
 			children = (
 				200000000000000000000020 /* NotebookService.swift */,
 				200000000000000000000023 /* NotebookDAVURL.swift */,
+				2000000000000000000000A0 /* AgentHost.swift */,
+				2000000000000000000000A1 /* SessionAudio.swift */,
 				200000000000000000000021 /* NotebookWindowController.swift */,
 				200000000000000000000033 /* TranslationAudioCapture.swift */,
 				200000000000000000000032 /* TranslationWindow.swift */,
@@ -354,6 +360,8 @@
 			files = (
 				100000000000000000000020 /* NotebookService.swift in Sources */,
 				100000000000000000000023 /* NotebookDAVURL.swift in Sources */,
+				1000000000000000000000A0 /* AgentHost.swift in Sources */,
+				1000000000000000000000A1 /* SessionAudio.swift in Sources */,
 				100000000000000000000021 /* NotebookWindowController.swift in Sources */,
 				100000000000000000000033 /* TranslationAudioCapture.swift in Sources */,
 				100000000000000000000032 /* TranslationWindow.swift in Sources */,

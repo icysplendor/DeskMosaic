@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject {
         GlobalShortcutManager.shared.reload()
         AudioManager.shared.start()
         NotebookWindowController.shared.start()
+        AgentHost.shared.restart()
         // Permission guidance remains available in the menu and settings.
         MouseScrollManager.shared.refreshPermissionStatus()
         if !PersistentConfigurationStore.shared.configuration.silentStart {

@@ -76,6 +76,12 @@ macOS 升级后若开关已打开却无法截图、录屏或使用独立滚轮�
 | PaddleOCR-VL-1.8 语言模型 | [魔搭社区](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF.gguf) | [Hugging Face](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF.gguf?download=true) |
 | PaddleOCR-VL-1.8 视觉编码器 | [魔搭社区](https://modelscope.cn/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/c4d04eb93b9ddd7f36bac9343710b4419affeb23/PaddleOCR-VL-1.8-GGUF-mmproj.gguf) | [Hugging Face](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF-mmproj.gguf?download=true) |
 
+## 本地 Agent 接入
+
+在「控制中心 → Agent」设置配对密码，确认笔记本权限后点击「复制接入指令」。也可以安装或导出 Skill。服务默认开启并记住开关，只监听本机，未设密码时不能配对。所有配对客户端共用权限，新笔记本默认可读写。短密码容易猜测，建议使用较长的随机密码。更改密码会撤销旧凭据。
+
+Agent 可搜索和局部修改 Markdown。笔记工具栏的时钟按钮可以查看每篇最近 100 次正文修改并撤销。录写窗口只开放当前会话的字幕和音频读取，关闭录音时默认只在内存保留 10 分钟。停止后仍可读取，清屏、新会话或关闭窗口会清除。已录音的区间使用会话临时文件，不开放历史文件访问。详见[接入与接口说明](AgentSpec.md)。
+
 ## 笔记本
 
 笔记是保存在本地的 Markdown 文件，默认目录为文稿下的 `AssistantNotebook`。支持可编辑预览、源码编辑、检索、表格、待办和附件。长代码块可以弹出到独立窗口编辑。删除的笔记本、笔记和附件集中放在回收站。

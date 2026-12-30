@@ -10,7 +10,7 @@ enum DeskPalette {
 
 struct SettingsView: View {
     enum Page: String, CaseIterable, Identifiable {
-        case overview, audio, screenshot, translation, displays, mouse, hotkeys, general
+        case overview, audio, screenshot, translation, agent, displays, mouse, hotkeys, general
 
         var id: String { rawValue }
         var symbol: String {
@@ -22,6 +22,7 @@ struct SettingsView: View {
             case .mouse: return "computermouse"
             case .hotkeys: return "keyboard"
             case .general: return "gearshape"
+            case .agent: return "link"
             case .translation: return "captions.bubble"
             }
         }
@@ -182,9 +183,118 @@ struct SettingsView: View {
         case .mouse: mousePage
         case .hotkeys: hotkeysPage
         case .general: generalPage
+        case .agent: agentPage
         case .translation:
             TranslationSettingsView()
         }
+    }
+
+    @ObservedObject private var agent = AgentHost.shared
+    @State private var agentPassword = ""
+    @State private var agentFeedback = ""
+    @State private var agentClient = 0
+    @State private var agentBooks: [[String: String]] = []
+
+    private var agentPage: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            card {
+                Text(t("本地服务", "Local service")).font(.system(size: 15, weight: .semibold))
+                HStack(spacing: 12) {
+                    Toggle("http://" + AgentHost.address, isOn: Binding(get: { agent.enabled }, set: {
+                        agent.enabled = $0
+                        agent.save()
+                        agent.restart()
+                    })).toggleStyle(.switch)
+                    Circle().fill(agent.running ? Color.green : Color.secondary).frame(width: 7, height: 7)
+                    Text(agent.running ? t("正在运行", "Running") : agent.enabled ? t("端口不可用", "Port unavailable") : t("已关闭", "Off"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(t("复制接入指令", "Copy instructions")) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(AgentHost.instructions, forType: .string)
+                        agentFeedback = t("已复制", "Copied")
+                    }
+                }
+                Divider()
+                HStack {
+                    Text(agent.password.isEmpty ? t("未配对", "Not paired") : t("更改密码将撤销连接", "Change to revoke all"))
+                    Spacer()
+                    SecureField(t("4–64 位字母或数字", "4–64 letters or digits"), text: $agentPassword).frame(width: 170)
+                    Button(t("设置密码", "Set password")) {
+                        if agent.setPassword(agentPassword) {
+                            agentFeedback = t("密码已更新", "Password updated")
+                            agentPassword = ""
+                        } else { agentFeedback = t("请输入 4–64 位字母或数字", "Use 4–64 letters or digits") }
+                    }
+                    Button(t("撤销全部", "Revoke all") + " (\(agent.tokens.count))") { agent.revoke() }
+                }
+                HStack {
+                    Text("SKILL.md")
+                    Picker("", selection: $agentClient) {
+                        Text("Codex").tag(0)
+                        Text("Claude Code").tag(1)
+                        Text("OpenClaw").tag(2)
+                    }.labelsHidden().frame(width: 138)
+                    Button(t("安装 / 更新", "Install / Update")) {
+                        let path = [".agents", ".claude", ".openclaw/workspace"][agentClient]
+                        exportAgentSkill(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(path + "/skills/deskmosaic/SKILL.md"))
+                    }
+                    Button(t("导出", "Export")) {
+                        let panel = NSSavePanel()
+                        panel.nameFieldStringValue = "SKILL.md"
+                        if panel.runModal() == .OK, let url = panel.url { exportAgentSkill(url) }
+                    }
+                    Text(agentFeedback).font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
+            card {
+                Text(t("会话与提示", "Session and activity")).font(.system(size: 15, weight: .semibold))
+                HStack {
+                    Picker(t("音频缓存（分钟）", "Audio cache (min)"), selection: Binding(get: { agent.minutes }, set: {
+                        agent.minutes = $0; agent.save()
+                    })) {
+                        ForEach([1, 5, 10, 30], id: \.self) { Text(String($0)).tag($0) }
+                    }.fixedSize()
+                    Spacer()
+                    Toggle(t("显示 Agent 活动与修改高亮", "Show activity and highlight edits"), isOn: Binding(get: { agent.notify }, set: {
+                        agent.notify = $0; agent.save()
+                    })).toggleStyle(.switch)
+                }
+            }
+            card {
+                Text(t("笔记本权限", "Notebook permissions")).font(.system(size: 15, weight: .semibold))
+                Text(t("新笔记本默认可读写 · 所有 Agent 共用", "New notebooks allow edits by default · Shared by all agents"))
+                    .foregroundStyle(.secondary)
+                ForEach(agentBooks, id: \.self) { book in
+                    if let id = book["id"] {
+                        HStack {
+                            Text(book["title"] ?? "").lineLimit(1)
+                            Spacer()
+                            Picker("", selection: Binding(get: { agent.rights[id] ?? 2 }, set: {
+                                agent.rights[id] = $0; agent.save()
+                            })) {
+                                Text(t("禁止访问", "No access")).tag(0)
+                                Text(t("只读", "Read only")).tag(1)
+                                Text(t("读写", "Read & write")).tag(2)
+                            }.labelsHidden().frame(width: 130)
+                        }
+                    }
+                }
+            }.task {
+                let reply = await NotebookWindowController.shared.agentRequest("books", [:])
+                agentBooks = reply?["books"] as? [[String: String]] ?? []
+                if reply == nil { agentFeedback = t("笔记本未就绪，请重新打开此页", "Reopen when notebook is ready") }
+            }
+        }.controlSize(.small)
+    }
+
+    private func exportAgentSkill(_ url: URL) {
+        do {
+            guard let data = AgentHost.resource("SKILL.md") else { throw CocoaError(.fileNoSuchFile) }
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+            agentFeedback = t("已保存", "Saved")
+        } catch { agentFeedback = error.localizedDescription }
     }
 
     private var overviewPage: some View {
@@ -852,6 +962,7 @@ struct SettingsView: View {
         case .mouse: return t("鼠标", "Mouse")
         case .hotkeys: return t("快捷键", "Hotkeys")
         case .general: return t("通用", "General")
+        case .agent: return "Agent"
         case .translation: return t("录写/翻译", "Transcribe / Translate")
         }
     }
@@ -866,6 +977,7 @@ struct SettingsView: View {
         case .mouse: return t("单独控制外接鼠标滚轮，不改变触控板。", "Control external mouse scrolling without changing the trackpad.")
         case .hotkeys: return t("为常用操作录制不会冲突的全局组合键。", "Record conflict-free global shortcuts for common actions.")
         case .general: return t("调整外观、语言与启动行为。", "Adjust appearance, language, and startup behavior.")
+        case .agent: return t("管理本机连接、音频缓存与笔记本权限。", "Manage local access, audio cache and notebook permissions.")
         case .translation: return t("设置本地模型、音源与推理设备。", "Choose local models, audio sources, and compute.")
         }
     }

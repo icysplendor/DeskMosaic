@@ -14,6 +14,19 @@ final class NotebookWindowController: NSObject, WKScriptMessageHandler, WKNaviga
     private(set) var needsFlushBeforeQuit = false
     private lazy var service = NotebookService(theme: SettingsManager.shared.theme)
 
+    private var agentCalls: [String: CheckedContinuation<[String: Any]?, Never>] = [:]
+    func agentRequest(_ tool: String, _ args: [String: Any]) async -> [String: Any]? {
+        let key = UUID().uuidString
+        let payload: [String: Any] = ["key": key, "tool": tool, "args": args, "rights": AgentHost.shared.rights, "notify": AgentHost.shared.notify]
+        guard ready, let browser, let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        return await withCheckedContinuation { continuation in
+            agentCalls[key] = continuation
+            browser.evaluateJavaScript("void window.agentRequest(\(String(decoding: data, as: UTF8.self)))", completionHandler: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 18) {
+                self.agentCalls.removeValue(forKey: key)?.resume(returning: nil)
+            }
+        }
+    }
     func start() {
         guard window == nil else { return }
         let configuration = WKWebViewConfiguration()
@@ -123,6 +136,11 @@ final class NotebookWindowController: NSObject, WKScriptMessageHandler, WKNaviga
             do {
                 var result: Any = NSNull()
                 switch op {
+                case "agentReply":
+                    if let key = args["key"] as? String, let json = args["json"] as? String {
+                        let reply = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+                        agentCalls.removeValue(forKey: key)?.resume(returning: reply)
+                    }
                 case "settings": result = await service.settings(); applyTheme(result)
                 case "theme": try await service.setTheme(args["value"] as? String ?? "Light"); result = await service.settings(); applyTheme(result)
                 case "configure": result = try await service.configure(args)

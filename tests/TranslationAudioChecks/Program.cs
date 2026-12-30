@@ -17,6 +17,24 @@ mixer.ChangeRecording(() =>
     if (blocks.Count != 2 || blocks[1].Mix[0] != 1f) throw new Exception("Clipping or flush boundary");
 });
 Console.WriteLine("Mixer checks passed");
+var audio = new WinAssistant.SessionAudio { Enabled = true, Minutes = 1 };
+audio.Begin(true);
+var originalSession = audio.Session;
+byte[]? ReadClip(int start, int end, string track = "system") =>
+    audio.Clip(System.Text.Json.JsonSerializer.SerializeToElement(new { session = originalSession, track, start_ms = start, end_ms = end }));
+audio.Push("system", Enumerable.Repeat(0.5f, 4800).ToArray(), 48000);
+audio.Recording = false;
+audio.Push("system", new float[1600], 16000);
+if (ReadClip(0, 200, "mix") is not { Length: 6444 } wav || BitConverter.ToInt16(wav, 44) != 16383)
+    throw new Exception("WAV header, resampling or recording transition");
+for (int i = 0; i < 61; i++) audio.Push("system", new float[16000], 16000);
+audio.Stop();
+if (ReadClip(0, 100) is null || ReadClip(100, 200) is not null || ReadClip(10000, 11000) is null)
+    throw new Exception("Audio retention or hole detection");
+audio.Clear();
+if (audio.Session == originalSession || ReadClip(0, 100) is not null)
+    throw new Exception("Cleared session still available");
+Console.WriteLine("Session audio checks passed");
 if (args.Length == 0) return;
 
 var output = Directory.CreateTempSubdirectory();

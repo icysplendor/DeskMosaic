@@ -4,6 +4,7 @@ import { syncItem, syncIssue } from "./sync-items.mjs";
 const accepted = (path) =>
   /^(books|\.deleted|\.deleted-books)\//.test(path) &&
   !path.split("/").some((p) => !p || p === ".." || p === ".") &&
+  !path.endsWith("/.agent-history.json") &&
   !path.endsWith(".bak");
 const busy = () =>
   Object.assign(new Error("另一台设备正在同步，将自动等待重试"), {

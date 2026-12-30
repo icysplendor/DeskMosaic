@@ -8,5 +8,6 @@
   <ItemGroup>
     <Compile Include="../../WinAssistant/Audio/Core/OutputMixer.cs" Link="OutputMixer.cs" />
     <Compile Include="../../WinAssistant/Translation/TranslationRecording.cs" Link="TranslationRecording.cs" />
+    <Compile Include="../../WinAssistant/Agent/SessionAudio.cs" Link="SessionAudio.cs" />
   </ItemGroup>
 </Project>

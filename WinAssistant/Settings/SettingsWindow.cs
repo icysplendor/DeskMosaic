@@ -158,7 +158,7 @@ internal sealed partial class SettingsWindow : Window
         }
 
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
-        foreach (var index in new[] { OverviewTab, 0, 1, 4, 2, 3 })
+        foreach (var index in new[] { OverviewTab, 0, 1, 4, 6, 2, 3 })
         {
             var target = index;
             var selected = selectedTabIndex == index;
@@ -184,6 +184,7 @@ internal sealed partial class SettingsWindow : Window
             2 => BuildShortcutPage(dark),
             3 => BuildGeneralPage(dark),
             4 => BuildTranslationPage(dark),
+            6 => BuildAgentPage(dark),
             _ => BuildAudioPage(dark)
         };
         var scroller = new ScrollViewer
@@ -349,6 +350,7 @@ internal sealed partial class SettingsWindow : Window
         2 => T("快捷键", "Hotkeys"),
         3 => T("通用", "General"),
         4 => T("录写/翻译", "Transcribe / Translate"),
+        6 => "Agent",
         _ => T("音频控制中心", "Audio Control Center")
     };
 
@@ -358,6 +360,7 @@ internal sealed partial class SettingsWindow : Window
         2 => T("为常用操作录制不会冲突的全局组合键。", "Record conflict-free global shortcuts for common actions."),
         3 => T("调整外观、语言与启动行为。", "Adjust appearance, language, and startup behavior."),
         4 => T("设置本地模型、音源与推理设备。", "Choose local models, audio sources, and compute."),
+        6 => T("管理本机连接、音频缓存与笔记本权限。", "Manage local access, audio cache and notebook permissions."),
         _ => T("用配置组整体切换输入与输出，并锁定当前设备组合。", "Switch input and output together with profiles and lock the active pair.")
     };
 

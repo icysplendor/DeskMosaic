@@ -87,6 +87,8 @@ internal sealed class App : Application
         _ = ScreenshotManager.Shared.WarmUpAfterStartup();
 
         var audioConfiguration = ConfigurationStore.Shared.Configuration.Audio;
+        AgentHost.InputName = () => audioState?.Snapshot.CurrentInput?.Name;
+        AgentHost.Restart();
         var forceShow = eventArgs.Args.Contains("--show", StringComparer.OrdinalIgnoreCase);
         var forceSilent = eventArgs.Args.Contains("--silent", StringComparer.OrdinalIgnoreCase);
         if (forceShow || (!forceSilent && !audioConfiguration.SilentStart))
@@ -96,6 +98,7 @@ internal sealed class App : Application
         _ = StartAudioAsync();
         notebookWindow ??= new Notebook.NotebookWindow();
         notebookWindow.WarmUp();
+        AgentHost.Notebook = notebookWindow;
     }
 
     private async Task StartAudioAsync()

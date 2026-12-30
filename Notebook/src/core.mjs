@@ -114,20 +114,21 @@ export class NotebookStore {
       await this.put(".state.json", this.state);
     });
   }
-  async catalog() {
+  async catalog({ includeBook = () => true, includeNote = () => true, metadataOnly = false } = {}) {
     const books = [],
       notes = [];
     for (const folder of await this.io.list("books"))
       if (folder.dir) {
         const path = `books/${folder.name}`;
         const book = await this.json(`${path}/book.json`);
-        if (!book) continue;
+        if (!book || !includeBook(book.id)) continue;
         books.push({ ...book, path });
         for (const item of await this.io.list(path))
           if (item.dir && !item.name.startsWith(".")) {
             const notePath = `${path}/${item.name}`;
             const note = await this.json(`${notePath}/note.json`);
-            const markdown = await this.io.read(`${notePath}/main.md`);
+            if (!note || !includeNote(note.id)) continue;
+            const markdown = metadataOnly ? undefined : await this.io.read(`${notePath}/main.md`);
             if (note && markdown !== null)
               notes.push({
                 ...note,
@@ -522,6 +523,7 @@ export class NotebookStore {
     for (const file of await this.io.list(path)) {
       if (
         file.name.endsWith(".bak") ||
+        file.name === ".agent-history.json" ||
         file.name === ".state.json" ||
         file.name === ".sync.json" ||
         file.name === ".conflicts" ||

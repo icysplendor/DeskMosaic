@@ -5,6 +5,8 @@ import { cp, mkdir, rm, copyFile } from "node:fs/promises";
 const out = "NotebookWeb";
 await rm(out, { recursive: true, force: true });
 await mkdir(out);
+await copyFile("node_modules/diff/LICENSE", out + "/DIFF-LICENSE");
+for (const file of ["SKILL.md","openapi.json"]) await copyFile("agent/"+file,out+"/"+file);
 await cp("node_modules/vditor/dist", `${out}/vendor/vditor/dist`, {
   recursive: true,
 });

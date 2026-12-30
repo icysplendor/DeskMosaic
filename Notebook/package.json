@@ -25,6 +25,7 @@
     "@codemirror/view": "6.43.15",
     "@lezer/highlight": "1.2.5",
     "codemirror": "6.0.2",
+    "diff": "8.0.4",
     "lucide": "1.49.0",
     "markdown-it": "14.3.2",
     "vditor": "4.0.0"

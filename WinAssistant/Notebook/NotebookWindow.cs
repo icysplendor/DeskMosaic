@@ -253,6 +253,19 @@ internal sealed class NotebookWindow : Window
             Opacity = 1; WindowStyle = WindowStyle.SingleBorderWindow;
         }
     }
+    private readonly Dictionary<string,TaskCompletionSource<JsonElement>> agentCalls = new();
+    internal async Task<JsonElement> AgentRequest(string tool, object args)
+    {
+        if (!ready) throw new InvalidOperationException();
+        var key = Guid.NewGuid().ToString("N");
+        var completion = agentCalls[key] = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var payload = JsonSerializer.Serialize(new { key, tool, args, rights = AgentHost.Config.Rights, notify = AgentHost.Config.Notify });
+        try {
+            await browser.ExecuteScriptAsync($"window.agentRequest({payload})");
+            return await completion.Task.WaitAsync(TimeSpan.FromSeconds(18));
+        } finally { agentCalls.Remove(key); }
+    }
+
     private async void Receive(object? sender, CoreWebView2WebMessageReceivedEventArgs eventArgs)
     {
         if (eventArgs.Source != "https://notebook.local/index.html") return;
@@ -264,6 +277,10 @@ internal sealed class NotebookWindow : Window
             object? result;
             switch (op)
             {
+                case "agentReply":
+                    if (agentCalls.TryGetValue(args.GetProperty("key").GetString()!, out var call))
+                        call.TrySetResult(JsonSerializer.Deserialize<JsonElement>(args.GetProperty("json").GetString()!));
+                    result = null; break;
                 case "settings": result = service.Settings(); break;
                 case "theme": service.SetTheme(args.GetProperty("value").GetString()!); ApplyTheme(); result = service.Settings(); break;
                 case "configure": result = await service.ConfigureAsync(args); break;

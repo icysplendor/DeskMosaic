@@ -1556,3 +1556,31 @@ footer {
     to { opacity: 1; transform: translateY(0); }
   }
 }
+#agent-activity { color: var(--accent); background: var(--selected); border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
+#agent-history { width: 28px; padding: 4px; }
+#agent-history[hidden],#agent-activity[hidden] { display:none }
+.agent-log { width:min(560px,80vw); max-height:70vh; color:var(--text); background:var(--panel); padding:16px; border:1px solid var(--line); border-radius:8px; }
+.agent-log header,.agent-log summary { display:flex;align-items:center;justify-content:space-between;gap:12px; }
+.agent-log summary { cursor:pointer;font-size:13px; padding:10px 0;border-top:1px solid var(--line); }
+.agent-log pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:2px 0; padding:5px 8px; border-radius:4px; max-height:160px; overflow:auto; }
+.agent-log del,.agent-log ins { display:block;text-decoration:none }
+.agent-log del { background:#d456561c }
+.agent-log ins { background:#17ab7224 }
+::highlight(agent-change) { background:#e5b54466 }
+@media (min-width: 761px) {
+  body:not(.web-app) #editor .vditor-toolbar { padding: 3px 12px !important; }
+  body:not(.web-app) #note-toolbar { min-height: 39px; }
+  body:not(.web-app) .note-tools { gap: 5px; }
+}
+@media (min-width: 761px) and (max-width: 1010px) {
+  body:not(.web-app) #editor .vditor-toolbar { padding-inline: 7px !important; }
+  body:not(.web-app) #editor .vditor-toolbar__item:not(.notebook-display) button { width: 23px; padding-inline: 3px; }
+  body:not(.web-app) #editor .vditor-toolbar__divider { margin-inline: 3px; }
+}
+.agent-log header { padding-bottom: 10px; }
+.agent-log summary span { color:var(--muted); margin-left:auto; }
+.agent-log summary::after { content:"⌄"; font-size:15px; }
+.agent-log details[open] summary::after { transform:rotate(180deg); }
+.agent-log pre { margin: 0; padding: 8px; color: var(--muted); background:var(--bg); font: 12px/1.6 system-ui; }
+.agent-log ins,.agent-log del { padding: 4px 8px; font: 13px/1.6 ui-monospace,monospace; color:var(--text); }
+.agent-log details button { display:block; margin: 6px 8px 12px auto; font-size:12px; background:var(--button-fill); color:var(--button-text); padding: 6px 12px; }

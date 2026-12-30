@@ -186,6 +186,10 @@ internal sealed class TranslationWindow : Window
         status.Foreground = Muted;
         DockPanel.SetDock(statusIndicator, Dock.Left);
         state.Children.Add(statusIndicator);
+        agentActivity.Foreground = Muted;
+        agentTimer.Tick += (_, _) => { agentTimer.Stop(); agentActivity.Visibility = Visibility.Collapsed; };
+        DockPanel.SetDock(agentActivity, Dock.Left);
+        state.Children.Add(agentActivity);
         state.Children.Add(status);
 
         audioSource.Items.Add(T("电脑声音", "System audio"));
@@ -287,6 +291,7 @@ internal sealed class TranslationWindow : Window
                     return;
                 }
                 recordingSession = enabled;
+                AgentHost.Audio.Recording = enabled;
                 LogChange(recordAudio);
             }
             ConfigurationStore.Shared.Update(config => config.Translation.RecordAudio = enabled);
@@ -469,7 +474,10 @@ internal sealed class TranslationWindow : Window
             revealUntil = Environment.TickCount64 + 3000;
             ShowControls(true);
         };
-        Closed += (_, _) => chromeTimer.Stop();
+        Closed += (_, _) => {
+            chromeTimer.Stop(); agentTimer.Stop(); AgentHost.Translation = null;
+            AgentHost.Audio.Stop(); AgentHost.Audio.Clear();
+        };
         SetStatus(T("就绪", "Ready"));
 
     }
@@ -731,12 +739,14 @@ internal sealed class TranslationWindow : Window
     {
         using var current = new CancellationTokenSource();
         session = current;
+        AgentHost.Translation = AgentRead;
         changes.Clear();
         chromeTimer.Start();
         string? file = audioFile;
         fileSession = file is not null;
         bool record = file is null && recordAudio.IsChecked == true;
         recordingSession = record;
+        AgentHost.Audio.Begin(record);
         twoWaySession = twoWayMode;
         audioSource.IsEnabled = compute.IsEnabled = false;
         UpdateLanguageControls();
@@ -752,6 +762,13 @@ internal sealed class TranslationWindow : Window
         identifiesSpeakers = options.SelectedSpeakerModel.Length != 0;
         options.SourceLanguage = sourceLanguage.SelectedValue as string ?? options.SelectedSourceLanguage;
         options.TargetLanguage = targetLanguage.SelectedValue as string ?? options.SelectedTargetLanguage;
+        agentTwoWay = twoWayMode;
+        agentSources = new {
+            imported = fileSession, system = !fileSession && options.SystemAudio, microphone = !fileSession && options.Microphone,
+            input_name = !fileSession && options.Microphone ? AgentHost.InputName() : null,
+            separate = !fileSession && options.SeparateOutputs && options.SystemAudio, correction = options.EnableCorrection,
+            source = options.SourceLanguage, target = options.TargetLanguage, two_way = twoWayMode
+        };
         clearedThroughCaption = 0;
         ResetTranscript();
         speakerNames.Clear();
@@ -806,6 +823,7 @@ internal sealed class TranslationWindow : Window
             session = null;
             finishInput = null;
             recordingSession = false;
+            AgentHost.Audio.Stop();
             twoWaySession = false;
             audioSource.IsEnabled = compute.IsEnabled = true;
             UpdateLanguageControls();
@@ -817,6 +835,38 @@ internal sealed class TranslationWindow : Window
         }, DispatcherPriority.Background);
     }
 
+    private bool agentTwoWay;
+    private object? agentSources;
+    private readonly Dictionary<int,long> agentVersions = new();
+    private long agentVersion;
+    private readonly DispatcherTimer agentTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private object AgentRead(string tool, System.Text.Json.JsonElement args)
+    {
+        if (AgentHost.Config.Notify) {
+            agentTimer.Stop();
+            agentActivity.Text = tool == "audio" ? "Agent · WAV" : tool == "status" ? "Agent" : "Agent · CC";
+            agentActivity.Visibility = Visibility.Visible;
+            agentTimer.Start();
+        }
+        if (tool != "transcript") return new {
+            capture = listening, running = session != null, recording = recordingSession, source_only = transcribeOnly.IsChecked == true,
+            sources = agentSources, two_way = agentTwoWay,
+            audio = AgentHost.Audio.Status()
+        };
+        string prefix = AgentHost.Audio.Session + ":";
+        string token = args.TryGetProperty("cursor",out var c) ? c.GetString() ?? "" : "";
+        long since = 0;
+        bool reset = !token.StartsWith(prefix,StringComparison.Ordinal) || !long.TryParse(token[prefix.Length..], out since) || since > agentVersion || since < 0;
+        long start = args.TryGetProperty("start_ms",out var a) ? a.GetInt64() : 0;
+        long end = args.TryGetProperty("end_ms",out var b) ? b.GetInt64() : long.MaxValue;
+        var rows = transcript.Where(p => (reset || agentVersions.GetValueOrDefault(p.Id)>since) && p.EndMs>=start && p.StartMs<end)
+            .Select(p => new {id=p.Id,turns=DisplayedRows(p).Select(t=>new {
+                original=t.Source,translation=t.Translation,source_final=t.SourceFinal,translation_final=t.TranslationFinal,
+                speaker=t.SpeakerId,start_ms=t.StartMs,end_ms=t.EndMs,track=fileSession?"file":t.Microphone?"mic":"system",review=t.Review.ToString()
+            })});
+        return new {reset,cursor=prefix+agentVersion,rows,withdrawn=Array.Empty<int>()};
+    }
+    private readonly TextBlock agentActivity = new() {Visibility=Visibility.Collapsed, FontSize=11, Margin=new Thickness(0,0,5,0)};
     private void ApplyCaption(TranslationCaption item)
     {
         int index = item.Id - clearedThroughCaption - 1;
@@ -824,6 +874,7 @@ internal sealed class TranslationWindow : Window
         bool follow = history.ScrollableHeight - history.VerticalOffset <= 2;
         if (follow) readingAnchor = null;
         else CaptureReadingAnchor();
+        agentVersions[item.Id] = ++agentVersion;
         bool isNew = index == transcript.Count;
         if (isNew) transcript.Add(item);
         else transcript[index] = item;
@@ -1015,6 +1066,8 @@ internal sealed class TranslationWindow : Window
     {
         captions.Children.Clear();
         transcript.Clear();
+        agentVersions.Clear();
+        AgentHost.Audio.Clear();
         changes.Clear();
         visibleRows.Clear();
         clear.IsEnabled = export.IsEnabled = false;

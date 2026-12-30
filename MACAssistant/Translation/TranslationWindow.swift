@@ -73,6 +73,7 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                 return
             }
             recording = enabled
+            SessionAudio.shared.setRecording(enabled)
             recordedInSession = recordedInSession || enabled
             logChange(t("录音", "Record"), enabled)
         }
@@ -158,6 +159,9 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
     }
 
     func windowWillClose(_ notification: Notification) {
+        AgentHost.shared.hasSession = false
+        SessionAudio.shared.stop()
+        SessionAudio.shared.clear()
         stop()
         setAudioFile(nil)
     }
@@ -242,6 +246,13 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         self.engine = engine
         running = true
         recording = record
+        agentSources = ["imported": fileSession, "system": !fileSession && options.systemAudio, "microphone": !fileSession && options.microphone,
+                        "input_name": (!fileSession && options.microphone ? AudioManager.shared.currentInput?.name : nil) as Any,
+                        "separate": !fileSession && options.separateOutputs && options.systemAudio, "correction": options.enableCorrection,
+                        "source": options.sourceLanguage, "target": options.targetLanguage, "two_way": twoWay]
+        AgentHost.shared.hasSession = true
+        SessionAudio.shared.begin(record)
+        agentVersions.removeAll()
         recordedInSession = record
         savedRecordings = []
         failed = false
@@ -254,6 +265,8 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                 self.engine = nil
                 job = nil
                 running = false
+                SessionAudio.shared.stop()
+                let previous = captions
                 listening = false
                 inputFinishing = false
                 speechReady = false
@@ -268,6 +281,10 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                 for index in captions.indices {
                     if captions[index].translation == nil, captions[index].reviewTurns.isEmpty { captions[index].translation = "" }
                     if captions[index].review == .pending { captions[index].review = .unavailable }
+                    if previous[index] != captions[index] {
+                        agentVersion += 1
+                        agentVersions[captions[index].id] = agentVersion
+                    }
                 }
             }
             let onSaved: ((URL) -> Void)? = file == nil ? { self.savedRecordings.append($0) } : nil
@@ -289,6 +306,8 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
                     let label = self.liveLabel
                     self.status = backend.map { label + " · " + $0 } ?? label
                 }, caption: { item in
+                    self.agentVersion += 1
+                    self.agentVersions[item.id] = self.agentVersion
                     let index = item.id - self.clearedThroughCaption - 1
                     if index == self.captions.count { self.captions.append(item) }
                     else if self.captions.indices.contains(index) { self.captions[index] = item }
@@ -307,10 +326,49 @@ final class TranslationWindowController: NSObject, ObservableObject, NSWindowDel
         }
     }
 
+    @Published private(set) var agentActivity = ""
+    private var activityTask: Task<Void, Never>?
+    private var agentSources: [String: Any] = [:]
+    private var agentVersions: [Int: Int] = [:]
+    private var agentVersion = 0
+
+    func agentRead(_ tool: String, _ args: [String: Any]) -> [String: Any] {
+        if AgentHost.shared.notify {
+            activityTask?.cancel()
+            agentActivity = tool == "audio" ? "Agent · WAV" : tool == "status" ? "Agent" : "Agent · CC"
+            activityTask = Task {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled { agentActivity = "" }
+            }
+        }
+        guard tool == "transcript" else {
+            return ["capture": listening, "running": running, "recording": recording, "source_only": transcribeOnly,
+                    "sources": agentSources, "two_way": agentSources["two_way"] as? Bool ?? false, "audio": SessionAudio.shared.status()]
+        }
+        let prefix = SessionAudio.shared.key + ":"
+        let cursor = args["cursor"] as? String ?? ""
+        let since = Int(cursor.dropFirst(prefix.count)) ?? -1
+        let reset = !cursor.hasPrefix(prefix) || since < 0 || since > agentVersion
+        let start = args["start_ms"] as? Int ?? 0
+        let end = args["end_ms"] as? Int ?? Int.max
+        var rows: [[String: Any]] = []
+        for row in captions where (reset || (agentVersions[row.id] ?? 0) > since) && row.endMs >= start && row.startMs < end {
+            let turns = row.reviewTurns.isEmpty ? [row] : row.reviewTurns
+            let values: [[String: Any]] = turns.map { item in
+                ["original": item.source, "translation": item.translation as Any, "source_final": item.sourceFinal,
+                 "translation_final": item.translationFinal, "speaker": item.speakerID, "start_ms": item.startMs,
+                 "end_ms": item.endMs, "track": fileSession ? "file" : item.microphone ? "mic" : "system", "review": String(describing: item.review)]
+            }
+            rows.append(["id": row.id, "turns": values])
+        }
+        return ["reset": reset, "cursor": prefix + String(agentVersion), "rows": rows, "withdrawn": [Int]()]
+    }
     func clearTranscript() {
         guard let last = captions.last else { return }
         clearedThroughCaption = last.id
         captions.removeAll()
+        agentVersions.removeAll()
+        SessionAudio.shared.clear()
         changes.removeAll()
     }
 
@@ -704,6 +762,9 @@ private struct TranslationWindowView: View {
                 .fill(controller.failed || (controller.listening && controller.recording) ? Color.red
                       : controller.listening ? Color.green : Color.secondary)
                 .frame(width: 8, height: 8)
+            if !controller.agentActivity.isEmpty {
+                Text(controller.agentActivity).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            }
             Text(controller.status.isEmpty ? t("就绪", "Ready") : controller.status)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

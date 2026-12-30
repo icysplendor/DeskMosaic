@@ -151,10 +151,14 @@ internal static class StreamingRecognition
             .Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c))).ToArray();
         var recording = new RecordingSegments(runtime, !separate && options.SystemAudio && options.Microphone,
             recordingSaved is not null && options.RecordAudio);
+        AgentHost.Audio.Outputs = outputs.Select(output => output.Name).ToArray();
         var mixer = new OutputMixer(outputs.Length, (tracks, mix) =>
         {
             if (separate)
-                for (int i = 0; i < tracks.Length; i++) recording.Append(Packet(tracks[i], 48000, false), names[i]);
+                for (int i = 0; i < tracks.Length; i++) {
+                    AgentHost.Audio.Push(names[i], tracks[i], 48000);
+                    recording.Append(Packet(tracks[i], 48000, false), names[i]);
+                }
             Enqueue(mix, 48000, false);
         });
         options.ChangeRecording = enabled => mixer.ChangeRecording(() => recording.SetEnabled(enabled));
@@ -312,6 +316,7 @@ internal static class StreamingRecognition
             for (int offset = 0; offset < samples.Length; offset += 32768)
             {
                 var slice = samples.AsSpan(offset, Math.Min(32768, samples.Length - offset));
+                AgentHost.Audio.Push(mic ? "mic" : "system", slice, rate);
                 var packet = Packet(slice, rate, mic);
                 if (!separate) recording.Append(packet, "");
                 else if (mic) recording.Append(Packet(slice, rate, false), "-Mic");

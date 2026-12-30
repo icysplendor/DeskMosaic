@@ -177,6 +177,8 @@ final class StreamingRecognition {
         let names = devices.enumerated().map { index, device in
             "-\(index + 1)-" + String(device.name.prefix(40)).replacingOccurrences(of: "/", with: "_")
         }
+        let outputNames = options.systemAudio && devices.isEmpty ? [AudioManager.shared.currentOutput?.name].compactMap { $0 } : devices.map(\.name)
+        SessionAudio.shared.setOutputs(outputNames)
         let recorder = RecordingSegments(executable: helperURL, stereo: !separate && options.systemAudio && options.microphone,
             names: separate ? names + (options.microphone ? ["-Mic"] : []) : [""])
         recording = recorder
@@ -189,6 +191,7 @@ final class StreamingRecognition {
             }
         }
         let send: (Data) -> Void = { data in
+            SessionAudio.shared.push(data.first == 1 ? "mic" : "system", data)
             if !separate { write(data, 0) }
             if !audio.append(data) {
                 events.finish(throwing: TranslationError("暂存音频已满，语音识别跟不上。", "The audio buffer is full; recognition could not keep up."))
@@ -206,7 +209,9 @@ final class StreamingRecognition {
         let mixer = PlaybackMixer(count: devices.count) { tracks, mix in
             if separate {
                 for (index, samples) in tracks.enumerated() {
-                    write(StreamingAudioPacketizer.packet(samples), index)
+                    let packet = StreamingAudioPacketizer.packet(samples)
+                    SessionAudio.shared.push(names[index], packet)
+                    write(packet, index)
                 }
             }
             send(StreamingAudioPacketizer.packet(mix))
