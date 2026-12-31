@@ -21,8 +21,9 @@ internal sealed class AgentPreferences
 
 internal static class AgentHost
 {
-    internal const string Address = "127.0.0.1:17890";
-    internal const string Instructions = "DeskMosaic · http://" + Address + "/skill.md · 读取指南并按需配对。请向我单独索取密码，勿记录凭据。";
+    private const int Port = 19885;
+    internal static readonly string Address = $"127.0.0.1:{Port}";
+    internal static readonly string Instructions = $"http://{Address}/ 请读取接入指南并按需查阅接口文档，使用已有凭据连接 DeskMosaic。首次配对时请单独向我索取密码，勿在回复中显示密码或令牌。";
     static readonly string FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WinAssistant", "agent.json");
     internal static readonly AgentPreferences Config = Load();
     internal static readonly SessionAudio Audio = new();
@@ -88,7 +89,7 @@ internal static class AgentHost
         Audio.Enabled = Config.Enabled;
         if (!Config.Enabled)
             return;
-        var server = new TcpListener(IPAddress.Loopback, 17890)
+        var server = new TcpListener(IPAddress.Loopback, Port)
         {
             ExclusiveAddressUse = true
         };
@@ -167,7 +168,9 @@ internal static class AgentHost
         var lines = Encoding.ASCII.GetString(buffer.GetBuffer(), 0, end).Split("\r\n");
         var first = lines[0].Split(' ');
         var headers = lines.Skip(1).Select(s => s.Split(':', 2)).ToDictionary(p => p[0].Trim(), p => p[1].Trim(), StringComparer.OrdinalIgnoreCase);
-        if (headers.GetValueOrDefault("Host") != Address || headers.ContainsKey("Origin") || headers.ContainsKey("Transfer-Encoding") || headers.ContainsKey("Sec-Fetch-Site"))
+        bool publicGuide = first.Length == 3 && first[0] == "GET" && first[1] == "/";
+        if (headers.GetValueOrDefault("Host") != Address || headers.ContainsKey("Origin") || headers.ContainsKey("Transfer-Encoding") ||
+            (!publicGuide && headers.ContainsKey("Sec-Fetch-Site")))
             return;
         int length = int.Parse(headers.GetValueOrDefault("Content-Length", "0"));
         if (length < 0 || length > 8388608 || buffer.Length - end - 4 > length)
@@ -203,6 +206,7 @@ internal static class AgentHost
             return path switch
             {
                 "/health" => Json(new { service = "DeskMosaic", version = 1 }),
+                "/" => new(200, Encoding.UTF8.GetBytes(Resource("SKILL.md")), "text/plain; charset=utf-8"),
                 "/skill.md" => new(200, Encoding.UTF8.GetBytes(Resource("SKILL.md")), "text/markdown; charset=utf-8"),
                 "/openapi.json" => new(200, Encoding.UTF8.GetBytes(Resource("openapi.json"))),
                 _ => Json(new { error = "not_found" }, 404)};

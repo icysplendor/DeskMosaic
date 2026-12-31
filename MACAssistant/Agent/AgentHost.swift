@@ -7,8 +7,9 @@ import Network
 @MainActor
 final class AgentHost: ObservableObject {
     static let shared = AgentHost()
-    static let address = "127.0.0.1:17890"
-    static let instructions = "DeskMosaic · http://127.0.0.1:17890/skill.md · 读取指南并按需配对。请向我单独索取密码，勿记录凭据。"
+    private static let port: NWEndpoint.Port = 19885
+    static let address = "127.0.0.1:\(port.rawValue)"
+    static let instructions = "http://\(address)/ 请读取接入指南并按需查阅接口文档，使用已有凭据连接 DeskMosaic。首次配对时请单独向我索取密码，勿在回复中显示密码或令牌。"
     @Published var enabled = UserDefaults.standard.object(forKey: "agent.enabled") as? Bool ?? true
     @Published var notify = UserDefaults.standard.object(forKey: "agent.notify") as? Bool ?? true
     @Published var minutes = UserDefaults.standard.object(forKey: "agent.minutes") as? Int ?? 10
@@ -57,7 +58,7 @@ final class AgentHost: ObservableObject {
         SessionAudio.shared.configure(enabled, minutes)
         guard enabled else { return }
         let params = NWParameters.tcp
-        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 17890)
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: Self.port)
         guard let server = try? NWListener(using: params) else { return }
         listener = server
         server.stateUpdateHandler = { [weak server] state in
@@ -104,7 +105,8 @@ final class AgentHost: ObservableObject {
                     headers[name] = pair.dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
                 }
                 guard request.count == 3, headers["host"] == Self.address, headers["origin"] == nil,
-                      headers["sec-fetch-site"] == nil, headers["transfer-encoding"] == nil,
+                      (headers["sec-fetch-site"] == nil || (request[0] == "GET" && request[1] == "/")),
+                      headers["transfer-encoding"] == nil,
                       let length = Int(headers["content-length"] ?? "0"), (0...8388608).contains(length) else { self.close(client); return }
                 let body = buffer[split.upperBound...]
                 if body.count < length && !done { self.receive(client, buffer); return }
@@ -130,6 +132,7 @@ final class AgentHost: ObservableObject {
         func fail(_ error: String, _ code: Int) { json(["error": error], code) }
         if method == "GET" {
             if path == "/health" { json(["service": "DeskMosaic", "version": 1]) }
+            else if path == "/", let data = Self.resource("SKILL.md") { send(data, 200, "text/plain; charset=utf-8") }
             else if path == "/skill.md", let data = Self.resource("SKILL.md") { send(data, 200, "text/markdown; charset=utf-8") }
             else if path == "/openapi.json", let data = Self.resource("openapi.json") { send(data) }
             else { fail("not_found", 404) }

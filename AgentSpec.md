@@ -1,13 +1,13 @@
 # DeskMosaic 本地 Agent 接口 v1
 
-桌面客户端在控制中心提供「Agent」页。服务只监听 `127.0.0.1:17890`，默认打开，记住开关。网页版笔记本不开服务。无需 MCP 或单独的后台程序。
+桌面客户端在控制中心提供「Agent」页。服务只监听 `127.0.0.1:19885`，默认打开，记住开关。网页版笔记本不开服务。无需 MCP 或单独的后台程序。
 
 ## 首次接入
 
 1. 在「Agent」页设置 4–64 位英文字母或数字的配对密码。未设置时不开放数据。建议使用较长的随机密码。服务开启时始终允许本机程序尝试配对，每分钟最多 5 次，超出返回 429。
 2. 按需调整各笔记本的权限，再复制接入指令。指令不含密码。可选装或导出 [SKILL.md](Notebook/agent/SKILL.md)。默认安装位置是当前用户目录下的 `.agents/skills/deskmosaic`、`.claude/skills/deskmosaic` 或 `.openclaw/workspace/skills/deskmosaic`。自定义目录可用导出。应用更新后再次点击安装以更新文件。
-3. 客户端读取 `GET /health`、`GET /skill.md`、[GET /openapi.json](Notebook/agent/openapi.json)。三者不要求认证。首次调用 `POST /api/v1/pair`，提交 `{"password":"用户输入的密码"}`。客户端应将返回的 `token` 保存到本地凭据库，后续请求带 `Authorization: Bearer <token>`。重设密码或点击「撤销全部」会使旧凭据失效。仅撤销凭据不会更改配对密码。
-4. 使用 HTTP/1.1，Host 为 `127.0.0.1:17890`。所有业务操作都是 `POST /api/v1/<操作名>`，包括查询。请求体为 UTF-8 JSON 对象，无参数传 `{}`。设置 `Content-Type: application/json` 和准确的 `Content-Length`，最大 8 MiB（含附件的 Base64 编码）。不支持分块上传、网页跨域调用或代理。客户端应禁用代理和重定向。服务不保存请求日志。
+3. 让能访问本机 HTTP 的 Agent 读取 `http://127.0.0.1:19885/` 并连接 DeskMosaic。根路径直接提供与 `GET /skill.md` 相同的指南。指南引导 Agent 通过 `GET /health` 检查服务，并按需查阅 [GET /openapi.json](Notebook/agent/openapi.json)。这些入口无需认证。首次调用 `POST /api/v1/pair`，提交 `{"password":"用户输入的密码"}`。客户端应将返回的 `token` 保存到本地凭据库，后续请求带 `Authorization: Bearer <token>`。重设密码或点击「撤销全部」会使旧凭据失效。仅撤销凭据不会更改配对密码。
+4. 使用 HTTP/1.1，Host 为 `127.0.0.1:19885`。所有业务操作都是 `POST /api/v1/<操作名>`，包括查询。请求体为 UTF-8 JSON 对象，无参数传 `{}`。设置 `Content-Type: application/json` 和准确的 `Content-Length`，最大 8 MiB（含附件的 Base64 编码）。不支持分块上传、网页跨域调用或代理。客户端应禁用代理和重定向。服务不保存请求日志。
 
 ## 笔记
 

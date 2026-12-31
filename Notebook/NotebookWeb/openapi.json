@@ -6,7 +6,7 @@
   },
   "servers": [
     {
-      "url": "http://127.0.0.1:17890"
+      "url": "http://127.0.0.1:19885"
     }
   ],
   "components": {
@@ -18,6 +18,23 @@
     }
   },
   "paths": {
+    "/": {
+      "get": {
+        "operationId": "guide",
+        "responses": {
+          "200": {
+            "description": "DeskMosaic agent instructions (same content as /skill.md)",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "health",
