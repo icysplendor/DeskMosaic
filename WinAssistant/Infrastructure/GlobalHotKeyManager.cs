@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows.Interop;
+using System.Windows.Threading;
 using WinAssistant.Settings;
 
 namespace WinAssistant.Infrastructure;
@@ -13,6 +14,8 @@ internal sealed class GlobalHotKeyManager : IDisposable
     private const int NotebookQuickHotKeyId = 5;
     private const int TranslationHotKeyId = 6;
     private readonly HwndSource source;
+    private readonly HwndSource captureSource;
+    private Action? captureAction;
     private readonly Dictionary<int, Action> actions = new();
 
     internal GlobalHotKeyManager()
@@ -24,6 +27,31 @@ internal sealed class GlobalHotKeyManager : IDisposable
         };
         source = new HwndSource(parameters);
         source.AddHook(WindowProcedure);
+
+        // A busy settings or WebView dispatcher must not delay the desktop snapshot.
+        var ready = new TaskCompletionSource<HwndSource>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var input = new HwndSource(new HwndSourceParameters("DeskMosaicScreenshotHotKey")
+                {
+                    ParentWindow = new nint(-3),
+                    WindowStyle = 0
+                });
+                input.AddHook(CaptureWindowProcedure);
+                ready.SetResult(input);
+            }
+            catch (Exception error)
+            {
+                ready.SetException(error);
+                return;
+            }
+            Dispatcher.Run();
+        }) { IsBackground = true, Name = "Screenshot hotkey" };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        captureSource = ready.Task.GetAwaiter().GetResult();
     }
 
     internal void Reload(HotKeyConfiguration? shortcut, Action action)
@@ -48,13 +76,20 @@ internal sealed class GlobalHotKeyManager : IDisposable
         HotKeyConfiguration? notebookQuick = null, Action? openQuick = null,
         HotKeyConfiguration? translation = null, Action? openTranslation = null)
     {
-        foreach (var id in new[] { ScreenshotHotKeyId, NextProfileHotKeyId, PreviousProfileHotKeyId, NotebookLastHotKeyId, NotebookQuickHotKeyId, TranslationHotKeyId })
+        foreach (var id in new[] { NextProfileHotKeyId, PreviousProfileHotKeyId, NotebookLastHotKeyId, NotebookQuickHotKeyId, TranslationHotKeyId })
         {
             NativeMethods.UnregisterHotKey(source.Handle, id);
         }
         actions.Clear();
 
-        Register(ScreenshotHotKeyId, screenshotShortcut, screenshotAction, "截图");
+        captureSource.Dispatcher.Invoke(() =>
+        {
+            NativeMethods.UnregisterHotKey(captureSource.Handle, ScreenshotHotKeyId);
+            captureAction = null;
+            if (screenshotShortcut is null) return;
+            RegisterShortcut(captureSource.Handle, ScreenshotHotKeyId, screenshotShortcut, "截图");
+            captureAction = screenshotAction;
+        });
         Register(NextProfileHotKeyId, Parse(nextProfileShortcut), nextProfileAction, "下一个音频配置组");
         Register(PreviousProfileHotKeyId, Parse(previousProfileShortcut), previousProfileAction, "上一个音频配置组");
         Register(NotebookLastHotKeyId, notebookLast, openLast ?? (() => { }), "打开上次笔记页面");
@@ -66,10 +101,16 @@ internal sealed class GlobalHotKeyManager : IDisposable
     {
         if (shortcut is null) return;
 
+        RegisterShortcut(source.Handle, id, shortcut, label);
+        actions[id] = action;
+    }
+
+    private static void RegisterShortcut(nint handle, int id, HotKeyConfiguration shortcut, string label)
+    {
         var modifiers = (NativeMethods.HotKeyModifiers)shortcut.Modifiers
             | NativeMethods.HotKeyModifiers.NoRepeat;
         if (!NativeMethods.RegisterHotKey(
-                source.Handle,
+                handle,
                 id,
                 modifiers,
                 shortcut.Key))
@@ -78,12 +119,28 @@ internal sealed class GlobalHotKeyManager : IDisposable
                 System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
                 $"无法注册{label}快捷键，它可能已被其他应用占用。");
         }
-        actions[id] = action;
+    }
+
+    private nint CaptureWindowProcedure(nint window, int message, nint id, nint data, ref bool handled)
+    {
+        if (message == NativeMethods.WmHotKey && id == ScreenshotHotKeyId)
+        {
+            handled = true;
+            captureAction?.Invoke();
+        }
+        return nint.Zero;
     }
 
     public void Dispose()
     {
-        foreach (var id in new[] { ScreenshotHotKeyId, NextProfileHotKeyId, PreviousProfileHotKeyId, NotebookLastHotKeyId, NotebookQuickHotKeyId, TranslationHotKeyId })
+        captureSource.Dispatcher.Invoke(() =>
+        {
+            NativeMethods.UnregisterHotKey(captureSource.Handle, ScreenshotHotKeyId);
+            captureSource.RemoveHook(CaptureWindowProcedure);
+            captureSource.Dispose();
+            Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+        });
+        foreach (var id in new[] { NextProfileHotKeyId, PreviousProfileHotKeyId, NotebookLastHotKeyId, NotebookQuickHotKeyId, TranslationHotKeyId })
         {
             NativeMethods.UnregisterHotKey(source.Handle, id);
         }

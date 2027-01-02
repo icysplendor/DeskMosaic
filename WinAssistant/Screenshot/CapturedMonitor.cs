@@ -12,10 +12,11 @@ internal sealed class CapturedMonitor : IDisposable
     internal Forms.Screen Screen { get; }
     internal Rect Bounds { get; }
     internal Bitmap Bitmap { get; }
-    internal BitmapSource ImageSource { get; }
+    private BitmapSource? imageSource;
+    internal BitmapSource ImageSource => imageSource ??= CreateImageSource();
     internal double Scale { get; set; } = 1;
 
-    private CapturedMonitor(Forms.Screen screen, Bitmap bitmap, BitmapSource imageSource)
+    private CapturedMonitor(Forms.Screen screen, Bitmap bitmap)
     {
         Screen = screen;
         Bounds = new Rect(
@@ -24,61 +25,57 @@ internal sealed class CapturedMonitor : IDisposable
             screen.Bounds.Width,
             screen.Bounds.Height);
         Bitmap = bitmap;
-        ImageSource = imageSource;
     }
 
     internal static IReadOnlyList<CapturedMonitor> CaptureAll()
     {
-        return Forms.Screen.AllScreens.Select(screen =>
+        // Freeze all displays before doing any WPF conversions or window discovery.
+        var monitors = new List<CapturedMonitor>();
+        try
         {
-            var bitmap = new Bitmap(
-                screen.Bounds.Width,
-                screen.Bounds.Height,
-                PixelFormat.Format32bppArgb);
-            using (var graphics = Graphics.FromImage(bitmap))
+            foreach (var screen in Forms.Screen.AllScreens)
             {
-                graphics.CopyFromScreen(
-                    screen.Bounds.Left,
-                    screen.Bounds.Top,
-                    0,
-                    0,
-                    bitmap.Size,
-                    CopyPixelOperation.SourceCopy);
+                var bounds = screen.Bounds;
+                var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppArgb);
+                monitors.Add(new CapturedMonitor(screen, bitmap));
+                using var graphics = Graphics.FromImage(bitmap);
+                graphics.CopyFromScreen(bounds.Left, bounds.Top, 0, 0,
+                    bitmap.Size, CopyPixelOperation.SourceCopy);
             }
-
-            var handle = bitmap.GetHbitmap();
-            try
-            {
-                var source = Imaging.CreateBitmapSourceFromHBitmap(
-                    handle,
-                    nint.Zero,
-                    Int32Rect.Empty,
-                    BitmapSizeOptions.FromEmptyOptions());
-                source.Freeze();
-                return new CapturedMonitor(screen, bitmap, source);
-            }
-            finally
-            {
-                Infrastructure.NativeMethods.DeleteObject(handle);
-            }
-        }).ToArray();
+            return monitors;
+        }
+        catch
+        {
+            foreach (var monitor in monitors) monitor.Dispose();
+            throw;
+        }
     }
 
-    internal static BitmapSource CreateWarmUpImage()
+    internal static CapturedMonitor CreateWarmUpMonitor()
     {
-        using var bitmap = new Bitmap(1, 1, PixelFormat.Format32bppArgb);
-        using (var graphics = Graphics.FromImage(bitmap))
+        var screen = Forms.Screen.AllScreens.First();
+        var monitor = new CapturedMonitor(screen, new Bitmap(1, 1, PixelFormat.Format32bppArgb));
+        try
         {
-            graphics.Clear(Color.Black);
+            using (var graphics = Graphics.FromImage(monitor.Bitmap))
+                graphics.Clear(Color.Black);
+            _ = monitor.ImageSource;
+            return monitor;
         }
-        var handle = bitmap.GetHbitmap();
+        catch
+        {
+            monitor.Dispose();
+            throw;
+        }
+    }
+
+    private BitmapSource CreateImageSource()
+    {
+        var handle = Bitmap.GetHbitmap();
         try
         {
             var source = Imaging.CreateBitmapSourceFromHBitmap(
-                handle,
-                nint.Zero,
-                Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
+                handle, nint.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             source.Freeze();
             return source;
         }

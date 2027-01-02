@@ -27,7 +27,7 @@ struct MenuContentView: View {
             }
             Divider()
             HStack(spacing: 6) {
-                footerButton(t("框选截图", "Capture area")) { ScreenshotManager.shared.startCapture() }
+                footerButton(t("框选截图", "Capture area")) { ScreenshotManager.shared.startCapture(waitForMenuDismissal: true) }
                 footerButton(t("笔记本", "Notebook")) { NotebookWindowController.shared.show() }
                 footerButton(t("录写/翻译", "Speech")) { TranslationWindowController.shared.show() }
             }

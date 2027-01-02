@@ -38,7 +38,7 @@ internal sealed class ScreenshotSession : IDisposable
     private const int ToolbarButtonCount = CaptureFinishButtonIndex + 1;
 
     private readonly IReadOnlyList<CapturedMonitor> monitors;
-    private readonly IReadOnlyList<WindowCandidate> windowCandidates;
+    private IReadOnlyList<WindowCandidate> windowCandidates = [];
     private readonly Action onClosed;
     private readonly Action onRecordingStarted;
     private readonly List<OverlayWindow> windows = [];
@@ -114,22 +114,28 @@ internal sealed class ScreenshotSession : IDisposable
 
     internal ScreenshotSession(
         IReadOnlyList<CapturedMonitor> monitors,
-        IReadOnlyList<WindowCandidate> windowCandidates,
         Action onClosed,
         Action onRecordingStarted)
     {
         this.monitors = monitors;
-        this.windowCandidates = windowCandidates;
         this.onClosed = onClosed;
         this.onRecordingStarted = onRecordingStarted;
+        virtualBounds = monitors
+            .Select(monitor => monitor.Bounds)
+            .Aggregate((current, next) => Rect.Union(current, next));
+    }
+
+    private bool toolsInitialized;
+
+    private void InitializeTools()
+    {
+        if (toolsInitialized) return;
         var defaults = ConfigurationStore.Shared.Configuration.ScreenshotDefaults;
         selectedColor = ParseColor(defaults.Color);
         selectedStrokeWidth = defaults.StrokeWidth;
         selectedFontSize = defaults.FontSize;
         selectedFontWeight = ParseFontWeight(defaults.FontWeight);
-        virtualBounds = monitors
-            .Select(monitor => monitor.Bounds)
-            .Aggregate((current, next) => Rect.Union(current, next));
+        toolsInitialized = true;
     }
 
     private Drawing.Bitmap DesktopBitmap => desktopBitmap ??= CreateDesktopBitmap();
@@ -164,11 +170,39 @@ internal sealed class ScreenshotSession : IDisposable
         }
     }
 
-    internal void Present()
+    internal async Task RenderWarmUpAsync()
     {
+        instructionMonitor = monitors[0];
+        var mainWindow = Application.Current.MainWindow;
+        var window = new OverlayWindow(this, instructionMonitor, warmUp: true);
+        if (Application.Current.MainWindow == window) Application.Current.MainWindow = mainWindow;
+        windows.Add(window);
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        window.ContentRendered += (_, _) => rendered.TrySetResult();
+        window.Show();
+        await rendered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    internal void SetWindowCandidates(IReadOnlyList<WindowCandidate> candidates)
+    {
+        if (isClosed) return;
+        windowCandidates = candidates;
+        if (selection is null && interaction == InteractionKind.None && recording is null)
+            UpdateHover(CursorPoint());
+    }
+
+    internal void Present(Action onFirstFrame)
+    {
+        var firstFrame = true;
         foreach (var monitor in monitors)
         {
             var window = new OverlayWindow(this, monitor);
+            window.ContentRendered += (_, _) =>
+            {
+                if (!firstFrame) return;
+                firstFrame = false;
+                onFirstFrame();
+            };
             windows.Add(window);
             window.Show();
         }
@@ -249,6 +283,7 @@ internal sealed class ScreenshotSession : IDisposable
 
     internal void MouseDown(int clickCount)
     {
+        InitializeTools();
         var point = CursorPoint();
         if (textInputOrigin is not null)
         {

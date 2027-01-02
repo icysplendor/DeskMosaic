@@ -16,13 +16,18 @@ final class ScreenshotManager {
     private var ownsScreenshotCursor = false
     private var previousApplication: NSRunningApplication?
 
-    func startCapture() {
+    func startCapture(waitForMenuDismissal: Bool = false) {
         guard session == nil, !isStarting else { return }
         isStarting = true
 
         if !CGPreflightScreenCaptureAccess(), !CGRequestScreenCaptureAccess() {
             isStarting = false
             presentPermissionAlert()
+            return
+        }
+
+        guard waitForMenuDismissal else {
+            beginCapture()
             return
         }
 
@@ -54,7 +59,6 @@ final class ScreenshotManager {
         )
         let captureSession = ScreenshotSession(
             displays: displays,
-            windowCandidates: WindowCandidate.current(excluding: ProcessInfo.processInfo.processIdentifier),
             annotationDefaults: annotationDefaults,
             recordingSettings: configuration.regionRecording,
             englishToolbar: SettingsManager.shared.language == "en-US"
@@ -215,11 +219,11 @@ enum ScreenshotBrushCursor {
     }
 }
 
-private struct CapturedDisplay {
+private final class CapturedDisplay {
     let frame: NSRect
     let id: CGDirectDisplayID
     let image: CGImage
-    let mosaicImage: NSImage
+    lazy var mosaicImage = ScreenshotBitmapRenderer.makeMosaicImage(image: image, pointSize: frame.size)
 
     init?(screen: NSScreen) {
         guard
@@ -231,7 +235,6 @@ private struct CapturedDisplay {
         self.frame = frame
         self.id = CGDirectDisplayID(number.uint32Value)
         self.image = image
-        self.mosaicImage = ScreenshotBitmapRenderer.makeMosaicImage(image: image, pointSize: frame.size)
     }
 
     var pointImage: NSImage {
@@ -243,20 +246,16 @@ private struct CapturedDisplay {
     }
 }
 
-private struct WindowCandidate {
+private struct WindowCandidate: Sendable {
     let frame: NSRect
 
-    static func current(excluding processID: pid_t) -> [WindowCandidate] {
+    static func current(excluding processID: pid_t, mainHeight: CGFloat) -> [WindowCandidate] {
         guard let windowInfo = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             CGWindowID(0)
         ) as? [[String: Any]] else {
             return []
         }
-
-        let mainHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
-            ?? NSScreen.main?.frame.height
-            ?? 0
 
         // CGWindowList is ordered front-to-back, which is also the desired hit-test order.
         return windowInfo.compactMap { info in
@@ -450,7 +449,7 @@ private enum SizeInputStage: Equatable {
 private final class ScreenshotSession {
     let displays: [CapturedDisplay]
     let desktopFrame: NSRect
-    let windowCandidates: [WindowCandidate]
+    private var windowCandidates: [WindowCandidate] = []
     private let recordingSettings: RegionRecordingSettings
 
     var onFinish: ((NSImage) -> Void)?
@@ -531,14 +530,12 @@ private final class ScreenshotSession {
 
     init(
         displays: [CapturedDisplay],
-        windowCandidates: [WindowCandidate],
         annotationDefaults: ScreenshotAnnotationDefaults,
         recordingSettings: RegionRecordingSettings,
         englishToolbar: Bool
     ) {
         self.englishToolbar = englishToolbar
         self.displays = displays
-        self.windowCandidates = windowCandidates
         self.recordingSettings = recordingSettings
         self.desktopFrame = displays.map(\.frame).dropFirst().reduce(displays[0].frame) { $0.union($1) }
         selectedColor = NSColor(annotationHex: annotationDefaults.color) ?? NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
@@ -550,7 +547,6 @@ private final class ScreenshotSession {
     func present() {
         for display in displays {
             let view = ScreenshotOverlayView(frame: NSRect(origin: .zero, size: display.frame.size))
-            view.session = self
             view.display = display
 
             let window = ScreenshotOverlayWindow(
@@ -614,7 +610,25 @@ private final class ScreenshotSession {
             }
             return nil
         }
+        // Draw the frozen desktop before querying other applications' windows.
+        windows.forEach { $0.displayIfNeeded() }
+        views.forEach { $0.session = self }
         updateHover(at: NSEvent.mouseLocation)
+        let mainHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? 0
+
+        let processID = ProcessInfo.processInfo.processIdentifier
+        Task { @MainActor [weak self] in
+            let candidates = await Task.detached(priority: .userInitiated) {
+                WindowCandidate.current(excluding: processID, mainHeight: mainHeight)
+            }.value
+            guard let self, !self.isClosed else { return }
+            self.windowCandidates = candidates
+            if self.selection == nil, self.interaction == nil, self.recording == nil {
+                self.updateHover(at: NSEvent.mouseLocation)
+            }
+        }
     }
 
     func close() {
@@ -2636,8 +2650,10 @@ private final class ScreenshotOverlayView: NSView {
         if isRecordingInput {
             NSColor.black.withAlphaComponent(0.01).setFill()
             NSBezierPath(rect: dirtyRect).fill()
+        } else if let session {
+            session.draw(in: self, dirtyRect: dirtyRect)
         } else {
-            session?.draw(in: self, dirtyRect: dirtyRect)
+            display?.pointImage.draw(in: bounds)
         }
     }
 

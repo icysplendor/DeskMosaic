@@ -16,35 +16,50 @@ internal sealed class OverlayWindow : Window
     private const int TransparentToInput = 0x20;
     private const int NoActivate = 0x08000000;
     private const uint KeepPositionAndSize = 0x0003;
-    private readonly Canvas inputLayer;
+    private Canvas? inputLayer;
     private TextBox? textEditor;
     internal OverlaySurface Surface { get; }
     internal CapturedMonitor Monitor { get; }
 
-    internal OverlayWindow(ScreenshotSession session, CapturedMonitor monitor, Rect? recordingInput = null)
+    internal OverlayWindow(ScreenshotSession session, CapturedMonitor monitor, Rect? recordingInput = null, bool warmUp = false)
     {
         this.session = session;
         Monitor = monitor;
         Surface = new OverlaySurface(session, monitor, recordingInput);
-        inputLayer = new Canvas
-        {
-            IsHitTestVisible = true
-        };
         var root = new Grid();
         if (recordingInput is null)
             root.Background = new ImageBrush(monitor.ImageSource) { Stretch = Stretch.Fill };
-        root.Children.Add(Surface);
-        root.Children.Add(inputLayer);
+        if (recordingInput is not null || warmUp)
+            root.Children.Add(Surface);
+        else
+        {
+            // Show only the captured pixels on the first frame. An early press
+            // must still start a drag even if ContentRendered hasn't fired yet.
+            root.Cursor = Cursors.Cross;
+            ContentRendered += AttachSelectionLayer;
+        }
 
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         ShowActivated = false;
-        Topmost = true;
+        Topmost = !warmUp;
         // GDI SRCCOPY leaves layered overlays out of the recording's desktop source.
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         Content = root;
+
+        if (warmUp)
+        {
+            // Never enter the full-screen SetWindowPos path or register input handlers.
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = Top = -32000;
+            Width = 64;
+            Height = 32;
+            Opacity = 0;
+            IsHitTestVisible = false;
+            return;
+        }
 
         SourceInitialized += (_, _) =>
         {
@@ -63,8 +78,10 @@ internal sealed class OverlayWindow : Window
                 Monitor.Scale = Math.Max(1, NativeMethods.GetDpiForWindow(handle) / 96.0);
         };
 
-        Surface.MouseLeftButtonDown += (_, eventArgs) =>
+        root.MouseLeftButtonDown += (_, eventArgs) =>
         {
+            if (textEditor?.IsMouseOver == true) return;
+            AttachSelectionLayer(this, EventArgs.Empty);
             if (recordingInput is null || session.RecordingInputShouldActivate()) ActivateForInput();
             Surface.CaptureMouse();
             session.MouseDown(eventArgs.ClickCount);
@@ -106,6 +123,14 @@ internal sealed class OverlayWindow : Window
         };
     }
 
+    private void AttachSelectionLayer(object? sender, EventArgs args)
+    {
+        ContentRendered -= AttachSelectionLayer;
+        if (Surface.Parent is not null || !IsVisible) return;
+        ((Grid)Content).Children.Add(Surface);
+        if (IsActive) Surface.Focus();
+    }
+
     // Layered windows with this style still display their annotations, while all
     // input goes to the app underneath. Separate RecordingInput windows route tools.
     internal void MakeRecordingVisual()
@@ -137,7 +162,7 @@ internal sealed class OverlayWindow : Window
     {
         ShowActivated = true;
         Activate();
-        Surface.Focus();
+        if (Surface.Parent is not null) Surface.Focus();
     }
 
     internal void BeginTextEditor(Point globalPoint, double fontSize, FontWeight fontWeight, Color color, Rect availableBounds)
@@ -200,6 +225,11 @@ internal sealed class OverlayWindow : Window
                 eventArgs.Handled = true;
             }
         };
+        if (inputLayer is null)
+        {
+            inputLayer = new Canvas();
+            ((Grid)Content).Children.Add(inputLayer);
+        }
         inputLayer.Children.Add(editor);
         textEditor = editor;
         ResizeEditor();
@@ -209,7 +239,7 @@ internal sealed class OverlayWindow : Window
     internal void EndTextEditor()
     {
         if (textEditor is null) return;
-        inputLayer.Children.Remove(textEditor);
+        inputLayer?.Children.Remove(textEditor);
         textEditor = null;
     }
 
